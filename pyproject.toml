@@ -18,8 +18,7 @@ dependencies = [
 ]
 
 [project.scripts]
-train = "algorithm_translation.cli.train_ppo:main"
-train-grpo = "algorithm_translation.cli.train_grpo:main"
+train = "algorithm_translation.cli.train:main"
 eval = "algorithm_translation.cli.evaluate:main"
 eval-switch = "algorithm_translation.cli.evaluate_switcher:main"
 

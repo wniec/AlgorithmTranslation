@@ -1,6 +1,6 @@
 """Command-line entry points, exposed as console scripts (see
-``[project.scripts]`` in pyproject.toml): ``train`` / ``train-grpo`` for the PPO
-and GRPO trainers, ``eval`` / ``eval-switch`` for the two evaluators. Each module
+``[project.scripts]`` in pyproject.toml): ``train --ppo`` / ``train --grpo`` for
+the PPO and GRPO trainers, ``eval`` / ``eval-switch`` for the two evaluators. Each module
 defines a ``main()`` the script wraps; shared CLI/env plumbing lives in
 ``algorithm_translation.cli.common``.
 """

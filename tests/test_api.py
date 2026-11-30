@@ -9,7 +9,7 @@ import importlib
 
 
 def test_cli_modules_expose_main():
-    for name in ("train_ppo", "train_grpo", "evaluate", "evaluate_switcher"):
+    for name in ("train", "train_ppo", "train_grpo", "evaluate", "evaluate_switcher"):
         mod = importlib.import_module(f"algorithm_translation.cli.{name}")
         assert callable(mod.main), f"algorithm_translation.cli.{name}.main missing/not callable"
 
@@ -84,3 +84,29 @@ def test_cli_accepts_negative_scientific_values():
     for raw, value in (("-1e-3", -1e-3), ("-2.5E+4", -2.5e4), ("-0.01", -0.01), ("-3", -3.0)):
         assert p.parse_args(["--ent-coef", raw]).ent_coef == value
     assert p.parse_args(["-d", "5"]).d == 5  # real options still parse
+
+
+def test_train_requires_and_dispatches_the_learning_algorithm(monkeypatch, capsys):
+    import pytest
+
+    from algorithm_translation.cli import train
+
+    calls = []
+    for name, mod in train.TRAINERS.items():
+        monkeypatch.setattr(mod, "main", lambda argv, prog, n=name: calls.append((n, argv, prog)))
+
+    for argv in (["PSO", "CMAES"], ["--ppo", "--grpo", "PSO", "CMAES"]):
+        with pytest.raises(SystemExit) as exc:
+            train.main(argv)
+        assert exc.value.code == 2
+    assert calls == []
+
+    train.main(["PSO", "--grpo", "CMAES", "--ent-coef", "-1e-3", "--group-size", "4"])
+    train.main(["--ppo", "PSO", "CMAES", "--out", "m.pt"])
+    assert calls == [
+        ("grpo", ["PSO", "CMAES", "--ent-coef", "-1e-3", "--group-size", "4"], "train --grpo"),
+        ("ppo", ["PSO", "CMAES", "--out", "m.pt"], "train --ppo"),
+    ]
+    capsys.readouterr()
+    train.main(["--help"])  # no trainer chosen: the selector's own help
+    assert "--ppo" in capsys.readouterr().out

@@ -93,7 +93,7 @@ cp .env.example .env      # then edit WANDB_API_KEY / WANDB_PROJECT / WANDB_ENTI
 ```
 
 Then pass `--wandb` (optionally `--wandb-project` / `--wandb-run-name`) to
-`uv run train` or `uv run train-grpo`. Per-update metrics are logged. Set
+`uv run train --ppo` or `uv run train --grpo`. Per-update metrics are logged. Set
 `WANDB_MODE=offline` to sync later, or `disabled` to turn it off. Without
 `--wandb` nothing W&B-related is touched.
 
@@ -104,16 +104,17 @@ is non-differentiable. The RL trainers optimize that true objective directly ove
 a Gymnasium environment, with the set-equivariant translator network as the
 policy. Two interchangeable trainers are provided; they share their environment,
 CLI, and W&B/checkpoint plumbing (`algorithm_translation/cli/common.py`) and differ only in the
-learning algorithm. Each is a console script (see `[project.scripts]`), run with
-`uv run`:
+learning algorithm. Both run through one console script, `uv run train`, and the
+learning algorithm must be chosen explicitly with `--ppo` or `--grpo`
+(`uv run train --ppo --help` / `--grpo --help` list each one's options):
 
 ```bash
 # on-policy, stochastic-action PPO
-uv run train PSO CMAES -d 2 3 5 --n-individuals 12 \
+uv run train --ppo PSO CMAES -d 2 3 5 --n-individuals 12 \
     --fe-multiplier 2000 --updates 100 --rollout-steps 1024
 
 # critic-free GRPO: a group of sampled translations per switch state
-uv run train-grpo PSO CMAES -d 2 3 5 --n-individuals 12 \
+uv run train --grpo PSO CMAES -d 2 3 5 --n-individuals 12 \
     --fe-multiplier 2000 --updates 100 --groups-per-update 128 --group-size 8
 ```
 
@@ -266,8 +267,9 @@ algorithm_translation/
 └── cli/             # console-script entry points + shared CLI/env plumbing
     ├── common.py    #   shared RL CLI args, env/logger construction, autosave
     ├── scenario.py  #   lopo/loio train/test split flags + checkpoint split
-    ├── train_ppo.py #   `uv run train`        <ALG_A> <ALG_B>
-    ├── train_grpo.py #  `uv run train-grpo`   <ALG_A> <ALG_B>
+    ├── train.py #       `uv run train --ppo|--grpo` <ALG_A> <ALG_B>
+    ├── train_ppo.py #   the PPO trainer (`train --ppo`)
+    ├── train_grpo.py #  the GRPO trainer (`train --grpo`)
     ├── evaluate.py  #   `uv run eval`         translated vs lossy vs cold hand-off
     └── evaluate_switcher.py  # `uv run eval-switch`  multi-switch evaluation
 tests/               # round-trip, equivariance/PSD, RL env + PPO + GRPO

@@ -1,7 +1,6 @@
 #!/bin/bash
-# Train the PSO->CMAES state translator with PPO on an HPC node (rollouts run on CPU workers).
 
-#SBATCH --job-name=algotrans-ppo-pso-cmaes
+#SBATCH --job-name=algotrans
 #SBATCH --partition=<ADD>              # queue/partition, e.g. plgrid-gpu-a100 / gpu
 #SBATCH --account=<ADD>                # grant / project account to charge
 #SBATCH --nodes=1
@@ -16,39 +15,62 @@
 
 set -euo pipefail
 
+# --- what to train ------------------------------------------------------ #
+ALGO1="${1:-${ALGO1:-PSO}}"         # first optimizer (algo_a)
+ALGO2="${2:-${ALGO2:-CMAES}}"       # second optimizer (algo_b)
+TRAINER="${3:-${TRAINER:-ppo}}"     # ppo | grpo
+
+case "${TRAINER,,}" in
+  ppo)  TRAINER=ppo ;;
+  grpo) TRAINER=grpo ;;
+  *) echo "error: TRAINER must be 'ppo' or 'grpo', got '${TRAINER}'" >&2; exit 2 ;;
+esac
+TRAIN_CMD=(uv run train "--${TRAINER}")
+
+SEED="${SLURM_ARRAY_TASK_ID:-42}"
+RUN_NAME="${ALGO1}_${ALGO2}_${TRAINER}"
+if [[ -n "${SLURM_ARRAY_TASK_ID:-}" ]]; then
+  RUN_NAME="${RUN_NAME}_s${SEED}"
+fi
+
 # --- run from the project directory ------------------------------------- #
 cd "${SLURM_SUBMIT_DIR:-$(pwd)}"
 mkdir -p logs models
 
-# --- environment -------------------------------------------------------- #
+# Show the run name in squeue (the log files keep the name they were opened with).
+if [[ -n "${SLURM_JOB_ID:-}" ]]; then
+  scontrol update JobId="${SLURM_JOB_ID}" JobName="${RUN_NAME}" >/dev/null 2>&1 || true
+fi
 
-# CRITICAL: pin BLAS to a single thread. The rollout workers run their own
-# CMA-ES eigendecompositions and must stay single-threaded, or N workers x
-# (cpus) threads oversubscribes the node. SLURM may export OMP_NUM_THREADS
-# from --cpus-per-task, so set these explicitly here rather than relying on
-# the in-code setdefault.
 export OMP_NUM_THREADS=1
 export OPENBLAS_NUM_THREADS=1
 export MKL_NUM_THREADS=1
 
 # --- Weights & Biases --------------------------------------------------- #
-# Credentials and settings come from the git-ignored `.env` in the project root
-# (copy .env.example), which algorithm_translation/tracking.py loads at startup.
-# Never put the API key in this file. Compute nodes usually have no internet:
-# set WANDB_MODE=offline in .env and `wandb sync` the run dir from a login node
-# afterwards. Note: variables already exported in the job environment (sbatch
-# forwards the submitting shell's) take precedence over .env.
 if [[ ! -f .env ]]; then
   echo "warning: no .env in $(pwd); W&B will use its own defaults/login" >&2
 fi
 
-# --- train -------------------------------------------------------------- #
-# Currently-suggested configuration: single PSO->CMAES switch, AOCC reward
-# (default), relative mode, reward normalization ON, no ELA, exploration kept
-# alive with a small entropy bonus. --n-workers matches cpus-per-task - 2.
-uv run train --wandb --reward-mode relative PSO CMAES \
-  --dims 5 --fe-multiplier 1000 --switch-cdb 9 --updates 1000 \
-  --fixed-order --n-workers 14 --reward-seeds 4 --ent-coef 1e-3 \
-  --seed "${SLURM_ARRAY_TASK_ID:-42}"
+COMMON_ARGS=(
+  --dims 5 --fe-multiplier 1000 --switch-cdb 9 --updates 1000
+  --fixed-order --n-workers 14 --reward-seeds 4 --ent-coef 1e-3
+  --reward-mode relative
+)
+# Options for one trainer only (see `uv run train --ppo --help` / `uv run train --grpo --help`).
+PPO_ARGS=()
+GRPO_ARGS=(--group-size 8 --groups-per-update 128)
 
-echo "done: ${SLURM_JOB_ID:-local}"
+if [[ "${TRAINER}" == ppo ]]; then
+  EXTRA_ARGS=("${PPO_ARGS[@]}")
+else
+  EXTRA_ARGS=("${GRPO_ARGS[@]}")
+fi
+
+echo "run: ${RUN_NAME} | ${TRAIN_CMD[*]} ${ALGO1} ${ALGO2} | seed ${SEED}"
+"${TRAIN_CMD[@]}" "${ALGO1}" "${ALGO2}" \
+  "${COMMON_ARGS[@]}" "${EXTRA_ARGS[@]}" \
+  --seed "${SEED}" \
+  --wandb --wandb-run-name "${RUN_NAME}" \
+  --out "models/${RUN_NAME}.pt"
+
+echo "done: ${RUN_NAME} (${SLURM_JOB_ID:-local})"

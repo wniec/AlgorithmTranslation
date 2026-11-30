@@ -2,7 +2,6 @@
 trainers autosave + evaluate checkpoints on the held-out split only."""
 
 import argparse
-import sys
 
 import pytest
 import torch
@@ -84,12 +83,12 @@ def test_eval_drops_training_problems():
     assert resolve_test_ids(args, ckpt_split) == ["bbob_f001_i02_d02"]
 
 
-def test_ppo_autosaves_and_evaluates_heldout(tmp_path, monkeypatch):
-    from algorithm_translation.cli import train_ppo
+def test_ppo_autosaves_and_evaluates_heldout(tmp_path):
+    from algorithm_translation.cli import train
 
     out = tmp_path / "m.pt"
     argv = [
-        "train", "PSO", "CMAES", "-d", "2", "--scenario", "lopo",
+        "--ppo", "PSO", "CMAES", "-d", "2", "--scenario", "lopo",
         "--functions", "1", "2", "4", "6", "--instances", "1",
         "--fe-multiplier", "200", "--n-individuals", "12", "--fixed-order",
         "--updates", "2", "--rollout-steps", "16", "--minibatch-size", "8",
@@ -97,8 +96,7 @@ def test_ppo_autosaves_and_evaluates_heldout(tmp_path, monkeypatch):
         "--save-every", "1", "--eval-max-problems", "1", "--device", "cpu",
         "--out", str(out),
     ]
-    monkeypatch.setattr(sys, "argv", argv)
-    train_ppo.main()
+    train.main(argv)
 
     for name in ("m_upd00001.pt", "m_upd00002.pt", "m.pt"):
         assert (tmp_path / name).exists(), name

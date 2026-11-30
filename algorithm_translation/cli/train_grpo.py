@@ -1,8 +1,8 @@
 """Train the state translator with GRPO (Group Relative Policy Optimization).
 
-    uv run train-grpo PSO CMAES [options]
+    uv run train --grpo PSO CMAES [options]
 
-Same environment, reward and checkpoint format as PPO (``uv run train``). Each
+Same environment, reward and checkpoint format as PPO (``uv run train --ppo``). Each
 episode has a single switch, so instead of a learned critic baseline every
 switch state gets a *group* of ``--group-size`` sampled translations, scored from
 that same state under the same post-switch seeds; each candidate's advantage is
@@ -40,8 +40,8 @@ from algorithm_translation.rl.policy import ActorCritic
 from algorithm_translation.train_loop import resolve_device, translator_meta
 
 
-def parse_args():
-    p = make_parser(description=__doc__)
+def parse_args(argv: list[str] | None = None, prog: str | None = None):
+    p = make_parser(prog=prog, description=__doc__)
     add_algo_args(p)
     add_env_args(p)
     # network
@@ -97,14 +97,14 @@ def parse_args():
     add_runtime_args(p)
     add_checkpoint_args(p)
     add_logging_args(p)
-    args = p.parse_args()
+    args = p.parse_args(argv)
     if args.group_size < 2:
         p.error("--group-size must be >= 2 (advantages are relative to the group)")
     return args
 
 
-def main():
-    args = parse_args()
+def main(argv: list[str] | None = None, prog: str | None = None):
+    args = parse_args(argv, prog)
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     args.device = resolve_device(args.device)

@@ -1,6 +1,6 @@
 """Train the state translator with PPO (reinforcement learning).
 
-    uv run train PSO CMAES [options]
+    uv run train --ppo PSO CMAES [options]
 
 Each episode is a BBOB run with a single switch between the two named
 algorithms at a log-sampled point; at the switch the policy (the set-equivariant
@@ -10,7 +10,7 @@ against a baseline chosen by --reward-mode, so the network learns useful
 hand-offs by optimizing the real (non-differentiable) objective directly.
 
 PPO's action is a stochastic Gaussian over the translator's decoded fields,
-trained on-policy. See train_grpo.py for a critic-free alternative that scores
+trained on-policy. See train_grpo.py (``train --grpo``) for a critic-free alternative that scores
 a group of sampled translations per switch state and uses group-relative
 advantages; shared CLI/env-building logic lives in algorithm_translation/cli/common.py.
 
@@ -44,8 +44,8 @@ from algorithm_translation.rl.ppo import PPOConfig, train_ppo
 from algorithm_translation.train_loop import resolve_device, translator_meta
 
 
-def parse_args():
-    p = make_parser(description=__doc__)
+def parse_args(argv: list[str] | None = None, prog: str | None = None):
+    p = make_parser(prog=prog, description=__doc__)
     add_algo_args(p)
     add_env_args(p)
     # network
@@ -138,11 +138,11 @@ def parse_args():
     add_runtime_args(p)
     add_checkpoint_args(p)
     add_logging_args(p)
-    return p.parse_args()
+    return p.parse_args(argv)
 
 
-def main():
-    args = parse_args()
+def main(argv: list[str] | None = None, prog: str | None = None):
+    args = parse_args(argv, prog)
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     args.device = resolve_device(args.device)
