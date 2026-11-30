@@ -21,16 +21,24 @@ class GRPOConfig:
     epochs: int = 4
     minibatch_size: int = 256
     clip: float = 0.2
-    ent_coef: float = 0.0
+    # Entropy BONUS (loss has `- ent_coef * entropy`): keep it >= 0. A small
+    # positive value keeps the per-group candidate spread alive so advantages
+    # stay informative; a negative value is an entropy *penalty* that collapses
+    # the policy std toward 0 and blows the mean up to NaN.
+    ent_coef: float = 1e-3
     lr: float = 1e-4
     # log_std (ActorCritic.log_std) is a handful of per-segment base scalars;
     # like PPO they get their own Adam param group at lr * std_lr_mult.
     std_lr_mult: float = 30.0
     max_grad_norm: float = 1.0
     # Divide each group's centered rewards by the group's std (standard GRPO).
-    # False keeps them unscaled (mean-centered only, as in Dr. GRPO), so groups
-    # where the action barely matters also contribute barely any gradient.
-    scale_adv_by_std: bool = True
+    # Default is False (Dr. GRPO): mean-center only, so a group where the action
+    # barely changed the reward (tiny std) contributes a correspondingly small
+    # gradient instead of being renormalized up to unit scale. Std-scaling the
+    # low-signal groups injects near-random gradients -- the policy drifts (KL
+    # rises) without the reward improving -- so mean-centering is steadier when
+    # the per-segment reward is noisy, as it is here.
+    scale_adv_by_std: bool = False
     device: str = "cpu"
     seed: int = 42
     log_every: int = 1

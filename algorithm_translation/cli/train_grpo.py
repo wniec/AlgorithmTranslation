@@ -6,9 +6,10 @@ Same environment, reward and checkpoint format as PPO (``uv run train --ppo``). 
 episode has a single switch, so instead of a learned critic baseline every
 switch state gets a *group* of ``--group-size`` sampled translations, scored from
 that same state under the same post-switch seeds; each candidate's advantage is
-its reward relative to the group (mean-centered, divided by the group std unless
-``--no-adv-std-scale``). The policy update is PPO's clipped surrogate, without a
-critic. Shared CLI/env-building logic lives in algorithm_translation/cli/common.py.
+its reward relative to the group (mean-centered by default, as in Dr. GRPO; pass
+``--adv-std-scale`` to also divide by the group std, i.e. standard GRPO). The
+policy update is PPO's clipped surrogate, without a critic. Shared CLI/env-building
+logic lives in algorithm_translation/cli/common.py.
 
 Saves a checkpoint compatible with `uv run eval` (`models/<A>_<B>_grpo.pt`).
 """
@@ -79,13 +80,23 @@ def parse_args(argv: list[str] | None = None, prog: str | None = None):
     p.add_argument("--epochs", type=int, default=4)
     p.add_argument("--minibatch-size", type=int, default=256)
     p.add_argument("--clip", type=float, default=0.2)
-    p.add_argument("--ent-coef", type=float, default=0.0)
     p.add_argument(
-        "--no-adv-std-scale",
+        "--ent-coef",
+        type=float,
+        default=1e-3,
+        help="entropy BONUS weight (loss has -ent_coef*entropy). Keep >= 0; the "
+        "small positive default keeps per-group candidate spread alive. A "
+        "negative value penalizes entropy and collapses the policy to NaN.",
+    )
+    p.add_argument(
+        "--adv-std-scale",
         dest="scale_adv_by_std",
-        action="store_false",
-        help="only mean-center rewards within a group (Dr. GRPO); by default "
-        "they are also divided by the group's std (standard GRPO)",
+        action="store_true",
+        help="divide each group's centered rewards by the group's std (standard "
+        "GRPO). Default is Dr. GRPO: mean-center only, so a group where the "
+        "action barely changed the reward (tiny std) contributes a small "
+        "gradient instead of being renormalized up to unit scale -- steadier "
+        "when the per-segment reward is noisy.",
     )
     p.add_argument(
         "--n-workers",
