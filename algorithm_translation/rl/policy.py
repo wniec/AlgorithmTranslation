@@ -72,6 +72,7 @@ class ActorCritic(nn.Module):
         log_std_init: float = -1.0,
         resample_seed: int | None = None,
         context_dim: int = CONTEXT_DIM,
+        zero_mean_init: bool = False,
     ):
         super().__init__()
         self.context_dim = context_dim
@@ -81,6 +82,8 @@ class ActorCritic(nn.Module):
         self.translator = TranslatorPair(
             algo_a, algo_b, hidden=hidden, n_layers=n_layers, cov_rank=cov_rank
         )
+        if zero_mean_init:  # start exactly at the zero action (the prior, if any)
+            self.translator.zero_mean_init()
         # The critic has its OWN encoder per source algorithm. Sharing the
         # actor's encoder makes the critic chase a representation that the
         # policy loss constantly reshapes (a moving target) and lets a

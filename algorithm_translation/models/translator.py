@@ -54,6 +54,11 @@ class TranslatorPair(nn.Module):
             }
         )
 
+    def zero_mean_init(self):
+        """Make every decoder's mean action exactly 0 (``StateDecoder.zero_mean_init``)."""
+        for dec in self.decoders.values():
+            dec.zero_mean_init()
+
     # -- primitives ------------------------------------------------------- #
 
     def encode(self, state: CanonicalState, ctx: NormContext) -> Latent:

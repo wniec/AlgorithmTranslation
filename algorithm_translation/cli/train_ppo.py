@@ -32,9 +32,11 @@ from algorithm_translation.cli.common import (
     add_env_args,
     add_logging_args,
     add_runtime_args,
+    add_zero_mean_arg,
     build_envs,
     build_logger,
     build_split,
+    warn_zero_mean_without_prior,
 )
 from algorithm_translation.cli.scenario import split_record
 from algorithm_translation.rl.policy import ActorCritic
@@ -51,6 +53,7 @@ def parse_args():
     p.add_argument("--n-layers", type=int, default=2)
     p.add_argument("--cov-rank", type=int, default=4)
     p.add_argument("--log-std-init", type=float, default=0.0)
+    add_zero_mean_arg(p)
     p.add_argument(
         "--std-lr-mult",
         type=float,
@@ -151,6 +154,7 @@ def main():
         f"| {len(envs)} env(s) | device={args.device}"
     )
 
+    warn_zero_mean_without_prior(args)
     ac = ActorCritic(
         args.algo_a,
         args.algo_b,
@@ -158,6 +162,7 @@ def main():
         n_layers=args.n_layers,
         cov_rank=args.cov_rank,
         log_std_init=args.log_std_init,
+        zero_mean_init=args.zero_mean_init,
         resample_seed=args.resample_seed,
         context_dim=envs[0].context_dim,
     )

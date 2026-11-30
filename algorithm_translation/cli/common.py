@@ -17,6 +17,7 @@ from tqdm import tqdm
 from algorithm_translation.cli import ALGO_CHOICES, population_sizes
 from algorithm_translation.cli.scenario import add_scenario_args, split_from_args
 from algorithm_translation.evaluation.heldout import evaluate_heldout
+from algorithm_translation.models.prior import PRIORS
 from algorithm_translation.rl.env import TranslationEnv
 from algorithm_translation.seeding import Stream, derive_seed
 from algorithm_translation.suite import IOHSuite, problem_dim
@@ -133,6 +134,27 @@ def add_runtime_args(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--out", default=None)
+
+
+def add_zero_mean_arg(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--zero-mean-init",
+        action="store_true",
+        help="start the policy's mean action at exactly 0 (the computed prior, for "
+        "targets that have one: " + ", ".join(sorted(PRIORS)) + "); by default "
+        "it starts near 0 (output layers scaled by 0.01)",
+    )
+
+
+def warn_zero_mean_without_prior(args) -> None:
+    """A zero action is a sensible start only for targets with a computed prior."""
+    if not args.zero_mean_init:
+        return
+    for algo in sorted({args.algo_a, args.algo_b} - set(PRIORS)):
+        print(
+            f"[zero-mean-init] {algo} has no computed prior: its zero action is the "
+            "raw decoder's zero (e.g. PSO: personal bests at the population centre)"
+        )
 
 
 def add_checkpoint_args(p: argparse.ArgumentParser) -> None:

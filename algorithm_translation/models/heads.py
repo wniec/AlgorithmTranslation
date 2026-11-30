@@ -90,16 +90,39 @@ class StateDecoder(nn.Module):
     def _m_cap(n: int) -> int:
         return max(1, int(round(ARATE * n)))
 
+    def _last_layers(self, heads) -> list[nn.Linear]:
+        """The output layer of each named head that exists."""
+        layers = []
+        for head in heads:
+            mod = getattr(self, head, None)
+            if isinstance(mod, CovFactorHead):
+                layers += [mod.to_factor, mod.to_diag]
+            elif mod is not None:
+                layers.append(mod if isinstance(mod, nn.Linear) else mod.net[-1])
+        return layers
+
     def _small_init(self):
         """Start near zero so initial decoded fields (in normalized space) are
         small — keeps the first training steps stable."""
-        for head in ("pd_head", "ppd_head", "set_head", "scalar_head", "factor_head"):
-            mod = getattr(self, head, None)
-            if mod is None:
-                continue
-            last = mod if isinstance(mod, nn.Linear) else mod.net[-1]
+        for last in self._last_layers(
+            ("pd_head", "ppd_head", "set_head", "scalar_head", "factor_head")
+        ):
             nn.init.zeros_(last.bias)
             last.weight.data.mul_(0.01)
+
+    @torch.no_grad()
+    def zero_mean_init(self):
+        """Zero the output layer of every action-mean head, so the mean action
+        is exactly 0 for every state. For a target with a computed prior that
+        is the prior itself; for one without, it is whatever an all-zero action
+        decodes to (e.g. PSO: zero velocity, personal bests at the population
+        centre). The output layers still get gradients, so training proceeds
+        as usual; the layers before them start learning one step later."""
+        for last in self._last_layers(
+            ("pd_head", "ppd_head", "set_head", "scalar_head", "factor_head", "cov_head")
+        ):
+            last.weight.zero_()
+            last.bias.zero_()
 
     # ------------------------------------------------------------------ #
     # action coordinate layout                                            #

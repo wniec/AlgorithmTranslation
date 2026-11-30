@@ -176,6 +176,12 @@ these few scalars need a far larger step than the rest of the network to track
 their optimum. Saves
 `models/PSO_CMAES_ppo.pt`.
 
+The action mean starts near 0 (the decoder's output layers are scaled by 0.01),
+i.e. near the computed prior for targets that have one. `--zero-mean-init`
+(both trainers) makes it exactly 0, so the initial deterministic translation
+is the prior itself. For targets without a prior (PSO, MadDE) a zero action
+is only the raw decoder's zero, and the trainers print a warning.
+
 **GRPO** (`algorithm_translation/rl/grpo/`, critic-free): with a single switch
 per episode the task is a contextual bandit, so instead of a learned value
 baseline every switch state gets a group of `--group-size` sampled translations.
