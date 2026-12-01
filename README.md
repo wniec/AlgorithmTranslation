@@ -32,6 +32,12 @@ and **AMALGAM** (AMaLGaM, Bosman et al. 2008/2013 — a full Gaussian whose
 covariance has memory, plus its anticipated mean shift and distribution
 multiplier `c_mult`). Plain UMDA_c has no memory (its distribution is a function
 of the last population, which is already shared), hence the smoothing.
+**LBFGS** is a plain derivative-free L-BFGS (forward-difference gradients,
+two-loop recursion, Armijo backtracking, a step-length cap). Its memory
+represents a quadratic model, so it translates BOBYQA's fields: the gradient at
+the current point, the Hessian approximation `B = H⁻¹` (loaded back into the
+memory exactly, with `|λ|` so saddles still give descent) and the step cap as
+`radius`. Its shared population is the last `N` evaluated points.
 The archive is a distinct `POINT_SET` field type: the encoder pools it
 (set-equivariant), and the decoder regenerates it as `round(2.3·N)` points
 seeded from the carried population. Any pair can be translated. (`IPSO` is in
@@ -48,7 +54,8 @@ rather than decoded from scratch (`algorithm_translation/models/prior/`):
 - BOBYQA: the quadratic model BOBYQA itself fits to the handed-over positions
   and values (minimum-norm interpolation, centred on the best point), so it is
   the same whichever optimizer produced them; the radius is the population's
-  mean per-coordinate std. A residual survives BOBYQA's own refit only in the
+  mean per-coordinate std. L-BFGS uses the same prior, since it translates the
+  same fields. A residual survives BOBYQA's own refit only in the
   part of the model the points leave open.
 - UMDA / AMALGAM: the distribution the EDA itself estimates from the
   handed-over points (maximum likelihood over the best 30% / 35%), with
@@ -138,7 +145,7 @@ Shared across both trainers:
     negative when it does worse.
   - `absolute` — no baseline (0): the translated run's own score.
   - `relative` — the hand-off available without a network: the computed warm
-    start into CMA-ES, BOBYQA, UMDA or AMALGAM (see above), the lossy default
+    start into CMA-ES, BOBYQA, LBFGS, UMDA or AMALGAM (see above), the lossy default
     for other targets.
   - `coldtarget` — the target optimizer run cold for the whole budget.
 
@@ -244,7 +251,7 @@ Success = translated ≥ lossy on average.
 
 ```
 algorithm_translation/
-├── optimizers/      # vendored SubOptimizer base + PSO family, CMA-ES, MadDE, BOBYQA, EDAs
+├── optimizers/      # vendored SubOptimizer base + PSO family, CMA-ES, MadDE, BOBYQA, EDAs, L-BFGS
 ├── suite/           # IOH/BBOB problem loader + train/test splits
 ├── state/           # StateSpec schema + native<->canonical conversion, batching
 ├── models/          # norm, set-equivariant layers, encoder, heads, translator

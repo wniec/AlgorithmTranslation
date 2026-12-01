@@ -167,6 +167,20 @@ AMALGAM_SPEC = StateSpec(
 )
 
 
+# L-BFGS (finite-difference quasi-Newton) translates the quadratic model its
+# memory represents: the gradient at the current point, the Hessian
+# approximation B = H^-1 and its step-length cap. These are BOBYQA's model
+# fields, so the two share the computed prior (``models/prior/bobyqa.py``).
+LBFGS_SPEC = StateSpec(
+    algo="LBFGS",
+    specific=(
+        Field("grad", Struct.PER_DIM, "grad"),
+        Field("hessian", Struct.MATRIX, "hessian"),
+        Field("radius", Struct.SCALAR, "radius", Constraint.POSITIVE),
+    ),
+)
+
+
 _SPECS: dict[str, StateSpec] = {
     "PSO": PSO_SPEC,
     "SPSO": PSO_SPEC,
@@ -177,6 +191,7 @@ _SPECS: dict[str, StateSpec] = {
     "BOBYQA": BOBYQA_SPEC,
     "UMDA": UMDA_SPEC,
     "AMALGAM": AMALGAM_SPEC,
+    "LBFGS": LBFGS_SPEC,
 }
 
 

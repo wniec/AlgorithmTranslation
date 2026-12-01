@@ -12,6 +12,7 @@ from algorithm_translation.optimizers.DE import MADDE
 from algorithm_translation.optimizers.EDA import AMALGAM, UMDA
 from algorithm_translation.optimizers.ES import CMAES
 from algorithm_translation.optimizers.PSO import CPSO, IPSO, SPSO, SPSOL
+from algorithm_translation.optimizers.QN import LBFGS
 from algorithm_translation.optimizers.TR import BOBYQA
 
 PORTFOLIO: dict = {
@@ -25,6 +26,7 @@ PORTFOLIO: dict = {
     "BOBYQA": BOBYQA,
     "UMDA": UMDA,
     "AMALGAM": AMALGAM,
+    "LBFGS": LBFGS,
 }
 
 

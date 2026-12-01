@@ -2,8 +2,9 @@
 
 Some targets can build a sensible state from the handed-over population alone:
 a CMA-ES search distribution (``cmaes``), BOBYQA's own quadratic model fit
-(``bobyqa``). For those, the decoder head predicts only a residual around the
-computed prior, and a zero action reproduces it exactly. That makes the prior both the starting
+(``bobyqa``, also used for L-BFGS, whose memory represents the same model).
+For those, the decoder head predicts only a residual around the computed prior,
+and a zero action reproduces it exactly. That makes the prior both the starting
 point of training and the ``relative`` reward's baseline.
 
 Every prior has the same action layout, so the decoder handles all of them the
@@ -77,6 +78,8 @@ PRIORS: dict[str, Prior] = {
     "BOBYQA": Prior(n_scalar=2, build=bobyqa_from_action),
     "UMDA": Prior(n_scalar=1, build=umda_from_action, n_shift=2, uses_factor=False),
     "AMALGAM": Prior(n_scalar=2, build=amalgam_from_action, n_shift=2),
+    # L-BFGS translates BOBYQA's model fields (gradient, Hessian, step cap).
+    "LBFGS": Prior(n_scalar=2, build=bobyqa_from_action),
 }
 
 
