@@ -59,7 +59,8 @@ class StateDecoder(nn.Module):
 
         self.prior = PRIORS.get(algo)
         if self.prior is not None:
-            self.pd_head = nn.Linear(hidden, self.prior.n_shift)  # per-coordinate shifts
+            if self.prior.n_shift > 0:
+                self.pd_head = nn.Linear(hidden, self.prior.n_shift)  # per-coordinate shifts
             self.scalar_head = nn.Linear(hidden, self.prior.n_scalar)
             if self._uses_factor:
                 self.factor_head = nn.Linear(hidden, cov_rank)
@@ -132,7 +133,8 @@ class StateDecoder(nn.Module):
         """Ordered (segment-name, per-sample shape) of the flat action vector."""
         segs: list[tuple[str, tuple[int, ...]]] = []
         if self.prior is not None:
-            segs.append(("pd", (D, self.prior.n_shift)))
+            if self.prior.n_shift > 0:
+                segs.append(("pd", (D, self.prior.n_shift)))
             if self._uses_factor:
                 segs.append(("cov_L", (D, self.cov_rank)))
             segs.append(("scalar", (self.prior.n_scalar,)))
@@ -185,7 +187,8 @@ class StateDecoder(nn.Module):
         parts: list[Tensor] = []
 
         if self.prior is not None:
-            parts.append(self.pd_head(tokens).reshape(B, -1))  # (B, D*n_shift)
+            if self.prior.n_shift > 0:
+                parts.append(self.pd_head(tokens).reshape(B, -1))  # (B, D*n_shift)
             if self._uses_factor:
                 parts.append(self.factor_head(tokens).reshape(B, -1))  # (B, D*rank)
             parts.append(self.scalar_head(z.global_vec))  # (B, n_scalar)
@@ -239,7 +242,7 @@ class StateDecoder(nn.Module):
         if self.prior is not None:
             k = self.prior.n_shift
             shift = coords[:, : D * k]
-            shift = shift if k == 1 else shift.reshape(B, D, k)
+            shift = None if k == 0 else shift if k == 1 else shift.reshape(B, D, k)
             factor_end = D * k + (D * self.cov_rank if self._uses_factor else 0)
             factor = (
                 coords[:, D * k : factor_end].reshape(B, D, self.cov_rank)

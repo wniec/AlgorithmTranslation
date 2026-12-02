@@ -12,7 +12,8 @@ same way:
 
 * ``shift`` (D, ``n_shift``): per-coordinate shifts (CMA-ES mean / BOBYQA
   gradient; the EDAs use two columns, see ``prior/eda.py``), passed to
-  ``build`` as (B, D) when there is one column and (B, D, n_shift) otherwise;
+  ``build`` as (B, D) when there is one column, (B, D, n_shift) when there are
+  more, and None when ``n_shift`` is 0 (L-BFGS);
 * ``factor`` (D, R): a low-rank term added to the matrix: PSD ``F F^T`` for a
   covariance (CMA-ES, AMaLGaM), signed ``F diag(+1, -1, ...) F^T`` for BOBYQA's
   Hessian, which may be indefinite; omitted when the rank is 0 or the prior has no
@@ -29,7 +30,11 @@ import numpy as np
 from torch import Tensor
 
 from algorithm_translation.models.norm import NormContext
-from algorithm_translation.models.prior.bobyqa import bobyqa_from_action, bobyqa_specific
+from algorithm_translation.models.prior.bobyqa import (
+    bobyqa_from_action,
+    bobyqa_specific,
+    lbfgs_from_action,
+)
 from algorithm_translation.models.prior.cmaes import (
     PRIOR_BLEND,
     cmaes_from_action,
@@ -78,8 +83,11 @@ PRIORS: dict[str, Prior] = {
     "BOBYQA": Prior(n_scalar=2, build=bobyqa_from_action),
     "UMDA": Prior(n_scalar=1, build=umda_from_action, n_shift=2, uses_factor=False),
     "AMALGAM": Prior(n_scalar=2, build=amalgam_from_action, n_shift=2),
-    # L-BFGS translates BOBYQA's model fields (gradient, Hessian, step cap).
-    "LBFGS": Prior(n_scalar=2, build=bobyqa_from_action),
+    # L-BFGS shares BOBYQA's model prior, but its action is only the two global
+    # log-scales (curvature, step cap): it soon replaces a translated gradient
+    # and Hessian with its own measurements, so per-coordinate residuals would
+    # barely reach the reward.
+    "LBFGS": Prior(n_scalar=2, build=lbfgs_from_action, n_shift=0, uses_factor=False),
 }
 
 

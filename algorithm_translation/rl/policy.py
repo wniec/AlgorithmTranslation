@@ -125,10 +125,11 @@ class ActorCritic(nn.Module):
         for a in (algo_a, algo_b):
             names = self.translator.decoders[a].segment_names()
             n_dim_seg = sum(1 for nm in names if nm != "scalar")
-            head = nn.Linear(hidden, n_dim_seg)
-            nn.init.zeros_(head.weight)
-            nn.init.zeros_(head.bias)
-            self.std_token_head[a] = head
+            if n_dim_seg:  # none for a scalar-only action (L-BFGS)
+                head = nn.Linear(hidden, n_dim_seg)
+                nn.init.zeros_(head.weight)
+                nn.init.zeros_(head.bias)
+                self.std_token_head[a] = head
             if any(nm == "scalar" for nm in names):
                 g = nn.Linear(hidden, 1)
                 nn.init.zeros_(g.weight)
@@ -167,7 +168,11 @@ class ActorCritic(nn.Module):
         base_idx = {nm: i for i, nm in enumerate(names)}
         dim_col = {nm: k for k, nm in enumerate(nm for nm in names if nm != "scalar")}
 
-        tok_delta = self.std_token_head[target_algo](z.dim_tokens)  # (B, D, n_dim_seg)
+        tok_delta = (  # (B, D, n_dim_seg)
+            self.std_token_head[target_algo](z.dim_tokens)
+            if target_algo in self.std_token_head
+            else None
+        )
 
         parts: list[Tensor] = []
         for name, shape in dec._layout(D, n):

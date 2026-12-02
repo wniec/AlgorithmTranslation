@@ -132,6 +132,29 @@ def test_prior_is_bobyqas_model_fit():
         assert torch.allclose(got[k], want[k])
 
 
+def test_lbfgs_action_is_curvature_scale_and_step_cap():
+    """Two numbers: a zero action is the prior, the first scales the whole
+    Hessian, the second the step cap; the gradient is never changed."""
+    from algorithm_translation.models.heads import StateDecoder
+
+    g = torch.Generator().manual_seed(1)
+    pos, vals = torch.randn(2, 11, 5, generator=g), torch.randn(2, 11, generator=g)
+    s = CanonicalState("PSO", pos, vals, pos[:, 0], vals[:, 0], {})
+    ctx = NormContext.from_shared(pos, vals)
+    dec = StateDecoder("LBFGS", cov_rank=4)
+    assert dec.action_dim(5, 11) == 2 and dec.segment_names() == ["scalar"]
+    prior = bobyqa_specific(s, ctx)
+    zero = dec.build_state(torch.zeros(2, 2), ctx, s)
+    for k in prior:
+        assert torch.equal(zero[k], prior[k]), k
+    out = dec.build_state(torch.tensor([[1.0, -1.0], [-2.0, 0.5]]), ctx, s)
+    assert torch.equal(out["grad"], prior["grad"])
+    curv = torch.exp(0.5 * torch.tensor([1.0, -2.0]))
+    assert torch.allclose(out["hessian"], prior["hessian"] * curv.reshape(2, 1, 1))
+    cap = torch.exp(0.5 * torch.tensor([-1.0, 0.5]))
+    assert torch.allclose(out["radius"], prior["radius"] * cap)
+
+
 def test_prior_native_warm_starts_lbfgs():
     _, pso, _ = _run("PSO", target_fe=300, n_individuals=12)
     native = prior_native("PSO", augment_native(pso, 5), "LBFGS", n_target=11)

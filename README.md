@@ -54,16 +54,23 @@ rather than decoded from scratch (`algorithm_translation/models/prior/`):
 - BOBYQA: the quadratic model BOBYQA itself fits to the handed-over positions
   and values (minimum-norm interpolation, centred on the best point), so it is
   the same whichever optimizer produced them; the radius is the population's
-  mean per-coordinate std. L-BFGS uses the same prior, since it translates the
-  same fields. A residual survives BOBYQA's own refit only in the
-  part of the model the points leave open.
+  mean per-coordinate std. BOBYQA refits its model to the points on start-up,
+  which would erase any residual the points determine, so the decoded
+  gradient/Hessian residual is projected onto the null space of the design
+  matrix first: what the network outputs is what BOBYQA runs with. With a full
+  quadratic's worth of points (`N ≥ 1 + 2D + D(D−1)/2`, e.g. D ≤ 3 at N = 12)
+  that space is empty and only the radius is learned. L-BFGS uses the same
+  prior, since it translates the same fields, but its action is just two
+  global log-scales (Hessian scale and step cap): it re-measures the gradient
+  after its first step and replaces its memory, so per-coordinate residuals
+  barely reach the reward.
 - UMDA / AMALGAM: the distribution the EDA itself estimates from the
   handed-over points (maximum likelihood over the best 30% / 35%), with
   `ams_shift = 0` and `c_mult = 1`. Their residuals use two shift columns (mean
   + per-coordinate log-std for UMDA, which can therefore narrow a single
   coordinate; mean + anticipated mean shift for AMaLGaM).
 
-For CMA-ES and BOBYQA, the decoder head only predicts a residual around the computed state: a
+For CMA-ES and BOBYQA (L-BFGS: only the two log-scales), the decoder head only predicts a residual around the computed state: a
 per-coordinate shift (mean / gradient), a low-rank factor added to the
 matrix (`--cov-rank`; PSD `F Fᵀ` for the covariance, signed `F·diag(+1, −1, …)·Fᵀ`
 for the Hessian, which may be indefinite, so it needs rank ≥ 2 to remove

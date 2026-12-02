@@ -46,8 +46,19 @@ class NormContext:
         center = positions.mean(dim=-2)  # (B, D)
         centered = positions - center.unsqueeze(-2)
         scale = centered.pow(2).mean(dim=(-2, -1)).sqrt().clamp_min(_SCALE_FLOOR)  # (B,)
-        val_mean = values.mean(dim=-1)
-        val_std = values.std(dim=-1).clamp_min(_EPS)
+        # Value statistics over the finite values only: an unevaluated point
+        # (inf, e.g. a budget-truncated BOBYQA cold start) carries no value and
+        # must not turn the whole context into NaN. Its normalized value then
+        # clips to the top of the band, i.e. "worse than everything seen".
+        # Same unbiased std as ``Tensor.std`` when every value is finite; a row
+        # with fewer than two finite values gets std _EPS (and mean 0 if none).
+        finite = torch.isfinite(values)
+        n = finite.sum(dim=-1)
+        v = torch.where(finite, values, torch.zeros_like(values))
+        val_mean = v.sum(dim=-1) / n.clamp_min(1)
+        dev = torch.where(finite, values - val_mean.unsqueeze(-1), torch.zeros_like(values))
+        var = dev.pow(2).sum(dim=-1) / (n - 1).clamp_min(1)
+        val_std = var.sqrt().clamp_min(_EPS)
         return cls(center, scale, val_mean, val_std)
 
     # -- broadcasting helpers -------------------------------------------- #
