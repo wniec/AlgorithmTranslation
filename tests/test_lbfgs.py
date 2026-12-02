@@ -159,3 +159,27 @@ def test_translates_both_directions(pair):
             out = translator.translate(s, tgt, ctx)
         assert sorted(out.specific) == sorted(get_spec(tgt).field_names)
         assert all(torch.isfinite(v).all() for v in out.specific.values())
+
+
+def test_infinite_fitness_does_not_break_hessian():
+    """An infinite fitness next to the iterate makes a forward difference
+    infinite; that used to zero gamma and make ``hessian()`` raise
+    ``LinAlgError: Singular matrix``."""
+
+    def f(x):
+        return np.inf if x[0] > 0.0 else float(np.sum(x**2))
+
+    n = 5
+    cfg = {
+        "fitness_function": f,
+        "ndim_problem": n,
+        "lower_boundary": -5 * np.ones(n),
+        "upper_boundary": 5 * np.ones(n),
+    }
+    opt = PORTFOLIO["LBFGS"](
+        cfg, {"max_function_evaluations": 500, "seed_rng": 0, "verbose": False}
+    )
+    opt.set_data(x=np.array([[-1e-9, 1.0, 1.0, 1.0, 1.0]]), y=np.array([4.0]))
+    result = opt.optimize()
+    assert np.all(np.isfinite(opt._warm_start["hessian"]))
+    assert result["best_so_far_y"] < 4.0

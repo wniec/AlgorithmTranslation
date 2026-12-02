@@ -57,6 +57,15 @@ FD_REL_STEP = 1e-3
 # Eigenvalues of a handed-over Hessian below this fraction of the largest are
 # treated as undetermined (left to gamma) rather than as near-flat curvature.
 EIG_REL_FLOOR = 1e-3
+# Eigenvalues of the inverse Hessian are clamped to this fraction of the largest
+# before inverting it for the warm-start ``hessian``.
+HESS_EIG_FLOOR = 1e-12
+
+
+def _safe_gamma(gamma: float, fallback: float = 1.0) -> float:
+    """``gamma`` when it is a usable initial inverse-Hessian scale (finite and
+    positive), else ``fallback``. A zero gamma would make ``H`` singular."""
+    return gamma if np.isfinite(gamma) and gamma > 0.0 else fallback
 
 
 class LBFGS(SubOptimizer):
@@ -114,7 +123,11 @@ class LBFGS(SubOptimizer):
             fp = self._eval(xp)
             if fp is None:
                 return False
-            self._g[i] = (fp - self._f) / (xp[i] - self._x[i])
+            gi = (fp - self._f) / (xp[i] - self._x[i])
+            # A non-finite difference (an infinite fitness, overflow) keeps the
+            # previous estimate for that coordinate rather than poisoning g.
+            if np.isfinite(gi):
+                self._g[i] = gi
         self._g_fresh = True
         return True
 
@@ -144,7 +157,16 @@ class LBFGS(SubOptimizer):
         n = self.ndim_problem
         H = np.stack([self._apply_inverse(e) for e in np.eye(n)], axis=1)
         H = 0.5 * (H + H.T)
-        return np.linalg.inv(H)
+        if not np.all(np.isfinite(H)):
+            return np.eye(n) / _safe_gamma(self._gamma)
+        # Invert through the eigendecomposition with the spectrum clamped, so a
+        # degenerate memory gives a large-but-finite curvature, never an error.
+        lam, V = np.linalg.eigh(H)
+        top = float(np.max(np.abs(lam))) if lam.size else 0.0
+        if top <= 0.0:
+            return np.eye(n) / _safe_gamma(self._gamma)
+        lam = np.maximum(lam, HESS_EIG_FLOOR * top)
+        return (V / lam) @ V.T
 
     def _load_hessian(self, B: np.ndarray):
         """Fill the memory so that it represents ``|B|`` (see the module doc)."""
@@ -157,7 +179,7 @@ class LBFGS(SubOptimizer):
             return
         known = np.flatnonzero(mag >= EIG_REL_FLOOR * top)
         known = known[np.argsort(-mag[known])][: self.memory]
-        self._gamma = 1.0 / float(np.median(mag[known]))
+        self._gamma = _safe_gamma(1.0 / float(np.median(mag[known])))
         for j in known[::-1]:  # orthogonal pairs: the order does not matter
             self._S.append(V[:, j].copy())
             self._Y.append(mag[j] * V[:, j])
@@ -166,7 +188,7 @@ class LBFGS(SubOptimizer):
         self._S.clear()
         self._Y.clear()
         gnorm = float(np.linalg.norm(self._g))
-        self._gamma = self.radius / gnorm if gnorm > 0.0 else 1.0
+        self._gamma = _safe_gamma(self.radius / gnorm if gnorm > 0.0 else 1.0)
 
     # ------------------------------------------------------------------ #
     # main loop                                                          #
@@ -227,7 +249,7 @@ class LBFGS(SubOptimizer):
         if sy > 1e-10 * np.linalg.norm(s) * np.linalg.norm(y):
             self._S.append(s)
             self._Y.append(y)
-            self._gamma = sy / float(y @ y)
+            self._gamma = _safe_gamma(sy / float(y @ y), self._gamma)
 
         if alpha == 1.0 and capped:
             self.radius = min(2.0 * self.radius, self._max_radius)

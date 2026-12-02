@@ -22,6 +22,7 @@ candidates from the same switch (GRPO) runs each counterfactual only once.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -30,6 +31,12 @@ import numpy as np
 from algorithm_translation.models.prior import has_prior, prior_native
 from algorithm_translation.rl.reward import run_term
 from algorithm_translation.runs import make_optimizer, run_segment, shared_handoff
+
+# Numerical failures of the target optimizer that score a hand-off as a failed
+# run instead of crashing training. Anything else is a bug and still raises.
+NUMERICAL_ERRORS = (np.linalg.LinAlgError, FloatingPointError)
+# The worst score ``run_term`` gives (no improvement over the switch incumbent).
+FAILED_RUN_TERM = 0.0
 
 BASE_REWARD_MODES = ("absolute", "noswitch", "relative", "coldtarget")
 REWARD_ALIASES = {"mixed": ["noswitch", "relative"]}
@@ -184,8 +191,24 @@ class SwitchScorer:
         Modes are summed into the total reward."""
         terms, first = [], None
         for seed in self.seeds:
-            opt, result = self.run_target(action_native, seed)
-            terms.append(self.term(result))
+            try:
+                opt, result = self.run_target(action_native, seed)
+                terms.append(self.term(result))
+            except NUMERICAL_ERRORS as exc:
+                # The hand-off broke the target: score it as a run that made no
+                # progress, and continue the episode from the network-free
+                # hand-off so step() still has an optimizer and result.
+                warnings.warn(
+                    f"{self.switch.target_algo} failed on a translated hand-off "
+                    f"(seed {seed}): {type(exc).__name__}: {exc}; scored as a "
+                    "failed run",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+                terms.append(FAILED_RUN_TERM)
+                if first is not None:
+                    continue
+                opt, result = self.run_target(self.relative_baseline_native(seed), seed)
             if first is None:
                 first = (opt, result)
         components = {
