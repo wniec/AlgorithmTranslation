@@ -83,9 +83,7 @@ def test_act_group_log_probs_match_policy():
     assert len(steps) == 4
     actions = torch.stack([s.action for s in steps])
     assert not torch.allclose(actions[0], actions[1])  # distinct samples
-    logp, ent, _ = ac.log_prob_entropy(
-        [s.src_state for s in steps], "CMAES", actions
-    )
+    logp, ent, _ = ac.log_prob_entropy([s.src_state for s in steps], "CMAES", actions)
     np.testing.assert_allclose(
         logp.detach().numpy(), [s.log_prob for s in steps], rtol=1e-4, atol=1e-4
     )
@@ -108,9 +106,38 @@ def test_grpo_runs_and_metrics_finite():
     assert len(log.history) == 2
     for row in log.history:
         assert row["n_samples"] == 12
-        for k in ("policy_loss", "approx_kl", "clip_frac", "mean_return",
-                  "group_reward_std", "policy_std"):
+        for k in (
+            "policy_loss",
+            "approx_kl",
+            "clip_frac",
+            "mean_return",
+            "group_reward_std",
+            "policy_std",
+        ):
             assert math.isfinite(row[k]), k
     # The critic is not part of GRPO's optimizer.
     for k, v in ac.critic.state_dict().items():
         assert torch.equal(v, critic_before[k]), k
+
+
+def test_target_kl_stops_epochs_early():
+    ac = ActorCritic("PSO", "CMAES", hidden=32, n_layers=1)
+    cfg = GRPOConfig(
+        updates=1,
+        groups_per_update=3,
+        group_size=4,
+        epochs=4,
+        minibatch_size=8,
+        target_kl=1e-9,  # any step moves the policy past this
+        seed=1,
+        log_every=0,
+    )
+    row = train_grpo(ac, [_env()], cfg).history[0]
+    assert row["kl_early_stop"] == 1.0
+    assert row["epochs_run"] == 1
+    assert "clip_frac/epoch0" in row and "clip_frac/epoch3" not in row
+
+    cfg.target_kl = None
+    row = train_grpo(ActorCritic("PSO", "CMAES", hidden=32, n_layers=1), [_env()], cfg).history[0]
+    assert row["kl_early_stop"] == 0.0 and row["epochs_run"] == 4
+    assert all(f"approx_kl/epoch{e}" in row for e in range(4))

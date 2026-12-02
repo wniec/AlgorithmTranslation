@@ -81,6 +81,13 @@ def parse_args(argv: list[str] | None = None, prog: str | None = None):
     p.add_argument("--minibatch-size", type=int, default=256)
     p.add_argument("--clip", type=float, default=0.2)
     p.add_argument(
+        "--target-kl",
+        type=float,
+        default=None,
+        help="stop an update's epochs once a minibatch's approx KL exceeds "
+        "1.5x this (e.g. 0.03); default: off",
+    )
+    p.add_argument(
         "--ent-coef",
         type=float,
         default=1e-3,
@@ -147,6 +154,7 @@ def main(argv: list[str] | None = None, prog: str | None = None):
         epochs=args.epochs,
         minibatch_size=args.minibatch_size,
         clip=args.clip,
+        target_kl=args.target_kl,
         ent_coef=args.ent_coef,
         lr=args.lr,
         std_lr_mult=args.std_lr_mult,

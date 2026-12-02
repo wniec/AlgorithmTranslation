@@ -21,6 +21,11 @@ class GRPOConfig:
     epochs: int = 4
     minibatch_size: int = 256
     clip: float = 0.2
+    # Stop the update's epochs once a minibatch's approx KL(old || new)
+    # exceeds 1.5 * target_kl. None disables it (all `epochs` always run).
+    # log_prob sums over every action coordinate (tens to hundreds here), so
+    # the policy drifts far per update without it.
+    target_kl: float | None = None
     # Entropy BONUS (loss has `- ent_coef * entropy`): keep it >= 0. A small
     # positive value keeps the per-group candidate spread alive so advantages
     # stay informative; a negative value is an entropy *penalty* that collapses
@@ -70,9 +75,7 @@ class GRPOLog:
     history: list[dict] = field(default_factory=list)
 
 
-def group_advantages(
-    rewards, scale_by_std: bool = True, eps: float = 1e-8
-) -> np.ndarray:
+def group_advantages(rewards, scale_by_std: bool = True, eps: float = 1e-8) -> np.ndarray:
     """Group-relative advantage: each reward minus the group mean, optionally
     divided by the group std. A group whose rewards are all equal (the action
     made no difference) gets all-zero advantages."""

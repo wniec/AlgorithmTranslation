@@ -58,9 +58,7 @@ def rollout_metrics(groups: list[Group]) -> dict:
     return m
 
 
-def train_grpo(
-    ac: ActorCritic, envs, cfg: GRPOConfig, log_fn=None, on_update=None
-) -> GRPOLog:
+def train_grpo(ac: ActorCritic, envs, cfg: GRPOConfig, log_fn=None, on_update=None) -> GRPOLog:
     """Train the actor with GRPO. The critic inside ``ActorCritic`` is unused
     and left untrained. ``on_update(u, log)`` runs after each update (e.g. the
     autosave/eval ``Checkpointer``)."""
@@ -84,9 +82,7 @@ def train_grpo(
             if executor is not None:
                 groups = collect_groups_parallel(executor, ac, cfg)
             else:
-                groups = collect_groups(
-                    ac, envs, cfg, ep_rng, cfg.groups_per_update, cfg.device
-                )
+                groups = collect_groups(ac, envs, cfg, ep_rng, cfg.groups_per_update, cfg.device)
             samples = groups_to_samples(groups, cfg.scale_adv_by_std)
             m = update(ac, opt, samples, cfg, update_idx=u)
             m.update(rollout_metrics(groups))
@@ -105,7 +101,8 @@ def train_grpo(
                     f"update {u:3d} | return {m['mean_return']:.4f} "
                     f"| group std {m['group_reward_std']:.4f} "
                     f"| pi {m['policy_loss']:.4f} | kl {m['approx_kl']:.4f} "
-                    f"| clip {m['clip_frac']:.3f} | std {m['policy_std']:.4f}"
+                    f"| clip {m['clip_frac']:.3f} | epochs {m['epochs_run']} "
+                    f"| std {m['policy_std']:.4f}"
                 )
             if on_update is not None:
                 on_update(u, log)
