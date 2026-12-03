@@ -75,6 +75,9 @@ class SwitchPoint:
     source_native: dict  # the source optimizer's augmented native state
     n_source: int | None  # population sizes (None = algorithm default)
     n_target: int | None
+    # Points a hand-off to the target carries (``runs.handoff_size``): n_target
+    # when given, else at most the target's default. None leaves it unresized.
+    n_handoff: int | None = None
 
 
 @dataclass
@@ -131,15 +134,11 @@ class SwitchScorer:
         for a target that has one (``models.prior``: CMA-ES, BOBYQA), the shared
         population for every other target."""
         sw = self.switch
+        n = sw.n_handoff if sw.n_handoff is not None else sw.n_target
+        rng = np.random.default_rng(seed)
         if has_prior(sw.target_algo):
-            return prior_native(
-                sw.source_algo,
-                sw.source_native,
-                sw.target_algo,
-                sw.n_target,
-                np.random.default_rng(seed),
-            )
-        return shared_handoff(sw.source_native)
+            return prior_native(sw.source_algo, sw.source_native, sw.target_algo, n, rng)
+        return shared_handoff(sw.source_native, n, sw.target_algo, rng)
 
     def baseline(self, mode: str, seed: int) -> float:
         """The ``mode`` counterfactual's score under ``seed`` (cached)."""

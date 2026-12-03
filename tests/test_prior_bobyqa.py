@@ -230,3 +230,41 @@ def test_projection_holds_in_every_dimension(D, n_rule):
     scale = max(float(want.abs().max()), float(prior["hessian"].abs().max()), 1e-12)
     assert np.abs(got - want.numpy()).max() <= 1e-8 * scale
     assert StateDecoder("LBFGS", cov_rank=4).action_dim(D, N) == 2
+
+
+def test_bobyqa_is_decoded_on_the_population_it_receives():
+    """A large source population (MadDE's 2·D² at D=10) handed to a smaller
+    BOBYQA set: the model is fitted to and projected against the points BOBYQA
+    gets, so the residual survives its refit (it would project to nothing
+    against all 200 points, which determine the whole quadratic), and a zero
+    action is exactly the ``relative`` baseline."""
+    from algorithm_translation.rl.policy import ActorCritic
+    from algorithm_translation.state.canonical import collate, from_canonical
+
+    D, N_src, N_tgt = 10, 200, 21
+    X, g = _points(B=1, N=N_src, D=D)
+    F = (torch.logspace(0, 3, D, dtype=X.dtype) * X**2).sum(-1) + torch.sin(3 * X).sum(-1)
+    src = CanonicalState("MADDE", X[0], F[0], X[0, F[0].argmin()], F[0].min(),
+                         {"archive": X[0, :5].clone()})
+    ac = ActorCritic("MADDE", "BOBYQA").double()
+    batch = collate([src])
+    ctx = NormContext.from_shared(batch.positions, batch.values)
+    dim = ac.translator.decoders["BOBYQA"].action_dim(D, N_src)
+
+    zero = ac._assemble_native(torch.zeros(1, dim, dtype=X.dtype), "BOBYQA", batch, ctx, N_tgt)
+    base = prior_native("MADDE", from_canonical(src), "BOBYQA", n_target=N_tgt)
+    assert zero["x"].shape == (N_tgt, D)
+    for k in ("x", "y", "grad", "hessian", "radius"):
+        scale = float(np.abs(base[k]).max())  # float32 path: relative to the size
+        assert np.allclose(zero[k], base[k], rtol=1e-5, atol=1e-6 * scale), k
+
+    act = ac._assemble_native(
+        torch.randn(1, dim, generator=g, dtype=X.dtype), "BOBYQA", batch, ctx, N_tgt
+    )
+    assert not np.allclose(act["hessian"], zero["hessian"])
+    t = lambda d: {k: torch.as_tensor(np.asarray(v)) for k, v in d.items()}  # noqa: E731
+    X_t, F_t = torch.as_tensor(act["x"]), torch.as_tensor(act["y"])
+    g_a, H_a = _bobyqa_after_setup(X_t, F_t, t(act))
+    g_z, H_z = _bobyqa_after_setup(X_t, F_t, t(zero))
+    assert np.allclose(H_a - H_z, act["hessian"] - zero["hessian"], atol=1e-8)
+    assert np.allclose(g_a - g_z, act["grad"] - zero["grad"], atol=1e-8)

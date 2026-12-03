@@ -6,8 +6,15 @@ an optimizer segment is constructed the same way everywhere.
 
 from __future__ import annotations
 
+import numpy as np
+import torch
+
 from algorithm_translation.optimizers.portfolio import PORTFOLIO
-from algorithm_translation.state.canonical import warm_start_optimizer
+from algorithm_translation.state.canonical import (
+    CanonicalState,
+    resample_population,
+    warm_start_optimizer,
+)
 
 
 def problem_cfg(problem) -> dict:
@@ -79,12 +86,64 @@ def run_segment(
     return opt, opt.optimize()
 
 
-def shared_handoff(native: dict) -> dict:
+# (algo, dim, max_fe) -> the algorithm's own default population size.
+_DEFAULT_POPULATION: dict[tuple[str, int, int], int] = {}
+
+
+def default_population(algo: str, cfg: dict, max_fe: int) -> int:
+    """The population ``algo`` builds for itself on this problem when given no
+    size (BOBYQA: 2D + 1; MadDE: its initial 2·D², capped by the budget)."""
+    key = (algo, int(cfg["ndim_problem"]), int(max_fe))
+    if key not in _DEFAULT_POPULATION:
+        opt = make_optimizer(algo, cfg, max_fe=max_fe, target_fe=max_fe, seed=0)
+        _DEFAULT_POPULATION[key] = int(opt.n_individuals)
+    return _DEFAULT_POPULATION[key]
+
+
+def handoff_size(
+    target_algo: str, cfg: dict, max_fe: int, n_individuals: int | None, native: dict
+) -> int | None:
+    """How many points a hand-off to ``target_algo`` carries.
+
+    An explicit population size is used as is: the population is resized to
+    exactly that, upsampling if the source has fewer points. Without one
+    (``None``), the target gets at most its own default population: the best
+    that many of the source's points, and never synthesized ones, which would
+    carry values nobody evaluated (BOBYQA would interpolate them). ``None``
+    when the source has no population to hand over."""
+    if n_individuals is not None:
+        return n_individuals
+    x = native.get("x")
+    if x is None:
+        return None
+    return min(len(x), default_population(target_algo, cfg, max_fe))
+
+
+def shared_handoff(
+    native: dict,
+    n_target: int | None = None,
+    target_algo: str | None = None,
+    rng: np.random.Generator | None = None,
+) -> dict:
     """The lossy default hand-off: only the shared population (positions,
-    values, best), dropping every algorithm-specific field."""
+    values, best), dropping every algorithm-specific field. With ``n_target``
+    (and the ``target_algo`` it is for), the population is resized like a
+    translated hand-off (``resample_population``)."""
+    x, y = native["x"], native["y"]
+    if n_target is not None and n_target != len(x):
+        shared = CanonicalState(
+            target_algo,
+            torch.as_tensor(np.asarray(x, dtype=float)),
+            torch.as_tensor(np.asarray(y, dtype=float)),
+            torch.as_tensor(np.asarray(native["best_x"], dtype=float)),
+            torch.as_tensor(float(native["best_y"])),
+            {},
+        )
+        shared = resample_population(shared, n_target, rng or np.random.default_rng(0))
+        x, y = shared.positions.numpy(), shared.values.numpy()
     return {
-        "x": native["x"],
-        "y": native["y"],
+        "x": x,
+        "y": y,
         "best_x": native["best_x"],
         "best_y": native["best_y"],
     }

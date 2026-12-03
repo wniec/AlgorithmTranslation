@@ -141,7 +141,13 @@ Shared across both trainers:
   state, the action is the target optimizer's state (the translation). Each algo
   may run its own population size (`--n-individuals-a` / `--n-individuals-b`); the
   action is decoded onto the source's `N` and the assembled warm-start resized to
-  the target's, so the action dimension stays a pure function of `(algo, D, N)`.
+  the target's, so the action dimension stays a pure function of `(algo, D, N)`
+  (BOBYQA, whose model is fitted to the points it receives, is decoded on the
+  resized population). Without a size for the target, a hand-off carries at most
+  the target's own default population (BOBYQA: `2D + 1`), keeping the best
+  points and never synthesizing any; with one, it is resized to exactly that.
+  Translated, prior and lossy hand-offs are sized the same way, in training and
+  in both evaluators.
 - **Reward** (`--reward-mode`): every mode is `score(translated run) −
   score(baseline run)`. Each run's segment is scored by **AOCC** (area over the
   convergence curve, relative to the gap to the BBOB optimum at the switch), or

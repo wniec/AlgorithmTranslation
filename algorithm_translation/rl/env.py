@@ -32,7 +32,7 @@ from gymnasium import spaces
 
 from algorithm_translation.optimizers.base import sample_switch_points
 from algorithm_translation.rl.scoring import SwitchPoint, SwitchScorer, normalize_reward_modes
-from algorithm_translation.runs import make_optimizer, problem_cfg
+from algorithm_translation.runs import handoff_size, make_optimizer, problem_cfg
 from algorithm_translation.seeding import Stream, derive_seed
 from algorithm_translation.state.canonical import augment_native, has_full_state
 from algorithm_translation.suite import problem_dim
@@ -190,6 +190,15 @@ class TranslationEnv(gym.Env):
     def _n_for(self, algo: str) -> int | None:
         return self.n_a if algo == self.algo_a else self.n_b
 
+    def _handoff_n(self) -> int | None:
+        """Points the current source hands to the current target: the target's
+        configured size, else at most its own default (``runs.handoff_size``)."""
+        if self._src_native is None or self._tgt_algo is None:
+            return None
+        return handoff_size(
+            self._tgt_algo, self._cfg, self._max_fe, self._n_for(self._tgt_algo), self._src_native
+        )
+
     # ------------------------------------------------------------------ #
     # observation                                                         #
     # ------------------------------------------------------------------ #
@@ -232,7 +241,7 @@ class TranslationEnv(gym.Env):
             "native": self._src_native,
             "source_algo": self._src_algo,
             "target_algo": self._tgt_algo,
-            "target_n": self._n_for(self._tgt_algo),
+            "target_n": self._handoff_n(),
             "context": np.array(ctx, dtype=np.float32),
         }
 
@@ -317,6 +326,7 @@ class TranslationEnv(gym.Env):
                 source_native=self._src_native,
                 n_source=self._n_for(start_algo),
                 n_target=self._n_for(other_algo),
+                n_handoff=self._handoff_n(),
             ),
             modes=self._component_modes,
             seeds=self._segment_seeds,

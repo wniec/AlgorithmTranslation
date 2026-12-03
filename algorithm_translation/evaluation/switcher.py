@@ -16,17 +16,14 @@ attributable to the hand-off.
 from __future__ import annotations
 
 import numpy as np
-import torch
 
 from algorithm_translation.evaluation.anytime import Recorder, budget_aocc, fe_to_targets
-from algorithm_translation.models.norm import NormContext
+from algorithm_translation.evaluation.heldout import translate_with_action
 from algorithm_translation.optimizers.base import get_checkpoints, sample_switch_points
-from algorithm_translation.runs import problem_cfg, run_segment, shared_handoff
+from algorithm_translation.runs import handoff_size, problem_cfg, run_segment, shared_handoff
 from algorithm_translation.seeding import Stream, derive_seed
 from algorithm_translation.state.canonical import (
-    CanonicalState,
     augment_native,
-    collate,
     from_canonical,
     has_full_state,
     to_canonical,
@@ -40,13 +37,20 @@ SWITCH_MODES = (
 )
 
 
-def translate_native(pair, native: dict, source_algo: str, target_algo: str) -> dict:
-    """The target's full warm-start dict for a source native state."""
-    batch = collate([to_canonical(source_algo, native)])
-    ctx = NormContext.from_shared(batch.positions, batch.values)
-    with torch.no_grad():
-        out: CanonicalState = pair.translate(batch, target_algo, ctx)
-    return from_canonical(out.index(0))
+def translate_native(
+    pair,
+    native: dict,
+    source_algo: str,
+    target_algo: str,
+    n_target: int | None = None,
+    rng: np.random.Generator | None = None,
+) -> dict:
+    """The target's full warm-start dict for a source native state, resized to
+    ``n_target`` points like a training hand-off (see ``translate_with_action``)."""
+    out, _ = translate_with_action(
+        pair, to_canonical(source_algo, native), target_algo, n_target, rng
+    )
+    return from_canonical(out)
 
 
 def _metrics(rec: Recorder, budget: int, optimum: float) -> dict:
@@ -65,20 +69,22 @@ def run_standalone(algo, problem, max_fe, optimum, n_individuals, seed) -> dict:
     return _metrics(rec, max_fe, optimum)
 
 
-def _handoff(mode, pair, native, cur_algo, next_algo):
+def _handoff(mode, pair, native, cur_algo, next_algo, n_target=None, rng=None):
     """Payload for the segment after ``cur_algo``, and whether a translated
-    switch had to fall back because the source state was degenerate."""
+    switch had to fall back because the source state was degenerate. A real
+    switch hands over ``n_target`` points (``runs.handoff_size``); staying
+    keeps the algorithm's own state as it is."""
     full = has_full_state(cur_algo, native)
     has_shared = native.get("x") is not None and native.get("y") is not None
-    shared = shared_handoff(native) if has_shared else None
     if next_algo == cur_algo:
         # Staying: warm-continue on the algorithm's own state in every mode.
-        return (native if full else shared), False
+        return (native if full else shared_handoff(native) if has_shared else None), False
+    shared = shared_handoff(native, n_target, next_algo, rng) if has_shared else None
     if mode == "cold":
         return None, False
     if mode == "translated":
         if full:
-            return translate_native(pair, native, cur_algo, next_algo), False
+            return translate_native(pair, native, cur_algo, next_algo, n_target, rng), False
         return shared, True
     return shared, False  # lossy
 
@@ -99,7 +105,11 @@ def run_switcher(mode, algos, checkpoints, problem, optimum, n_for, segment_seed
         if i == 0:
             payload = None
         else:
-            payload, fell_back = _handoff(mode, pair, native, cur_algo, algo)
+            n_target = handoff_size(algo, cfg, max_fe, n_for(algo), native)
+            rng = np.random.default_rng(segment_seeds[i])
+            payload, fell_back = _handoff(
+                mode, pair, native, cur_algo, algo, n_target, rng
+            )
             fallbacks += int(fell_back)
         # A cold segment knows no incumbent; a warm one keeps the champion.
         opt, _ = run_segment(

@@ -20,9 +20,10 @@ import numpy as np
 import torch
 
 from algorithm_translation.models.norm import NormContext
+from algorithm_translation.models.prior import target_population
 from algorithm_translation.rl.env import sample_episode_start
 from algorithm_translation.rl.scoring import SwitchPoint, SwitchScorer
-from algorithm_translation.runs import make_optimizer, problem_cfg, shared_handoff
+from algorithm_translation.runs import handoff_size, make_optimizer, problem_cfg, shared_handoff
 from algorithm_translation.seeding import Stream, derive_seed
 from algorithm_translation.state.canonical import (
     CanonicalState,
@@ -30,6 +31,7 @@ from algorithm_translation.state.canonical import (
     collate,
     from_canonical,
     has_full_state,
+    resample_population,
     to_canonical,
 )
 from algorithm_translation.suite import IOHSuite
@@ -40,18 +42,29 @@ ACTION_ZERO_TOL = 1e-6
 
 
 def translate_with_action(
-    pair, state: CanonicalState, target_algo: str
+    pair,
+    state: CanonicalState,
+    target_algo: str,
+    n_target: int | None = None,
+    rng: np.random.Generator | None = None,
 ) -> tuple[CanonicalState, np.ndarray]:
     """Translate ``state`` deterministically and also return the action: the
     flat normalized coordinates the decoder head emits before they are rebuilt
     into the target's fields. For CMA-ES these are the residual around the
-    computed prior, so an all-zero action means "prior only"."""
+    computed prior, so an all-zero action means "prior only".
+
+    With ``n_target`` the translated state is resized to that population the
+    way training resizes it (``ActorCritic._assemble_native``): a target whose
+    prior is fitted on its own population (BOBYQA) is decoded on the resized
+    one, every other target is decoded on the source's and resized after."""
+    rng = rng or np.random.default_rng(0)
     batch = collate([state])
     ctx = NormContext.from_shared(batch.positions, batch.values)
     head = pair.decoders[target_algo]
     with torch.no_grad():
         z = pair.encode(batch, ctx)
         coords = head.action_mean(z, batch.positions, ctx)
+        batch = target_population(target_algo, batch, n_target, rng)
         specific = head.build_state(coords, ctx, batch)
     out = CanonicalState(
         algo=target_algo,
@@ -60,8 +73,10 @@ def translate_with_action(
         best_x=batch.best_x,
         best_y=batch.best_y,
         specific=specific,
-    )
-    return out.index(0), coords[0].cpu().numpy()
+    ).index(0)
+    if n_target is not None and n_target != out.n:
+        out = resample_population(out, n_target, rng)
+    return out, coords[0].cpu().numpy()
 
 
 def evaluate_problem(
@@ -121,6 +136,7 @@ def evaluate_problem(
     opt_val = float(optimum) if optimum is not None else None
 
     seg_seed = derive_seed(seed, problem_idx, Stream.SEGMENT, seed_rep)
+    n_handoff = handoff_size(target, cfg, max_fe, n_tgt, native_src)
     scorer = SwitchScorer(
         SwitchPoint(
             cfg=cfg,
@@ -134,6 +150,7 @@ def evaluate_problem(
             source_native=native_src,
             n_source=n_individuals,
             n_target=n_tgt,
+            n_handoff=n_handoff,
         ),
         modes=["coldtarget"],
         seeds=[seg_seed],
@@ -143,10 +160,15 @@ def evaluate_problem(
 
     # --- three hand-offs over the remaining budget, same seed ------------ #
     translated_state, action = translate_with_action(
-        pair, to_canonical(source, native_src), target
+        pair,
+        to_canonical(source, native_src),
+        target,
+        n_handoff,
+        np.random.default_rng(seg_seed),
     )
     _, translated_res = scorer.run_target(from_canonical(translated_state), seg_seed)
-    _, lossy_res = scorer.run_target(shared_handoff(native_src), seg_seed)
+    lossy = shared_handoff(native_src, n_handoff, target, np.random.default_rng(seg_seed))
+    _, lossy_res = scorer.run_target(lossy, seg_seed)
     _, cold_res = scorer.run_target(None, seg_seed)
     results = {"translated": translated_res, "lossy": lossy_res, "cold": cold_res}
 

@@ -28,6 +28,7 @@ from torch.distributions import Normal
 from algorithm_translation.models.encoder import Latent, StateEncoder
 from algorithm_translation.models.layers import MLP
 from algorithm_translation.models.norm import NormContext
+from algorithm_translation.models.prior import target_population
 from algorithm_translation.models.translator import TranslatorPair
 from algorithm_translation.state.canonical import (
     CanonicalState,
@@ -311,6 +312,9 @@ class ActorCritic(nn.Module):
     def _assemble_native(
         self, action: Tensor, target: str, batch, ctx, n_target: int | None = None
     ) -> dict:
+        # A target whose prior is fitted on its own population (BOBYQA) is
+        # decoded on the resized population; the action is the same either way.
+        batch = target_population(target, batch, n_target, self._resample_rng)
         specific = self.translator.decoders[target].build_state(action, ctx, batch)
         tgt_state = CanonicalState(
             algo=target,

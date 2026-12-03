@@ -19,6 +19,13 @@ same way:
   Hessian, which may be indefinite; omitted when the rank is 0 or the prior has no
   matrix (``uses_factor=False``);
 * ``scalars`` (``n_scalar``,): global log-scale shifts.
+
+A translated state is normally decoded on the source's population and resized
+to the target's afterwards. A prior with ``fit_target_population`` (BOBYQA)
+is instead built on the population the target will receive
+(``target_population``): BOBYQA's model is fitted to, and its residual
+projected against, exactly the points BOBYQA starts from. Its action has no
+per-particle part, so its size does not depend on the population either way.
 """
 
 from __future__ import annotations
@@ -60,6 +67,7 @@ __all__ = [
     "has_prior",
     "prior_distribution",
     "prior_native",
+    "target_population",
 ]
 
 # build(state, ctx, shift, factor, scalars) -> raw specific fields; any block
@@ -76,11 +84,12 @@ class Prior:
     build: Build
     n_shift: int = 1
     uses_factor: bool = True
+    fit_target_population: bool = False
 
 
 PRIORS: dict[str, Prior] = {
     "CMAES": Prior(n_scalar=2, build=cmaes_from_action),
-    "BOBYQA": Prior(n_scalar=2, build=bobyqa_from_action),
+    "BOBYQA": Prior(n_scalar=2, build=bobyqa_from_action, fit_target_population=True),
     "UMDA": Prior(n_scalar=1, build=umda_from_action, n_shift=2, uses_factor=False),
     "AMALGAM": Prior(n_scalar=2, build=amalgam_from_action, n_shift=2),
     # L-BFGS shares BOBYQA's model prior, but its action is only the two global
@@ -102,6 +111,26 @@ def computed_specific(
     return PRIORS[target_algo].build(state, ctx, None, None, None)
 
 
+def target_population(
+    target_algo: str,
+    batch: CanonicalState,
+    n_target: int | None,
+    rng: np.random.Generator,
+) -> CanonicalState:
+    """The shared population a single-sample ``batch`` hands to ``target_algo``:
+    resized to ``n_target`` when the target's prior is fitted on the target's
+    own population (``Prior.fit_target_population``), else ``batch`` itself.
+    Only the shared fields are kept; the source's specific fields are not
+    needed to build such a prior."""
+    prior = PRIORS.get(target_algo)
+    if prior is None or not prior.fit_target_population or n_target in (None, batch.n):
+        return batch
+    shared = CanonicalState(
+        target_algo, batch.positions, batch.values, batch.best_x, batch.best_y, {}
+    ).index(0)
+    return collate([resample_population(shared, n_target, rng)])
+
+
 def prior_native(
     source_algo: str,
     native: dict,
@@ -112,8 +141,10 @@ def prior_native(
     """Native warm-start dict for ``target_algo`` computed from a source
     optimizer's native state, resized to the target's population like a
     translated action."""
+    rng = rng or np.random.default_rng(0)
     batch = collate([to_canonical(source_algo, native)])
     ctx = NormContext.from_shared(batch.positions, batch.values)
+    batch = target_population(target_algo, batch, n_target, rng)
     state = CanonicalState(
         target_algo,
         batch.positions,
@@ -123,5 +154,5 @@ def prior_native(
         computed_specific(target_algo, batch, ctx),
     ).index(0)
     if n_target is not None and n_target != state.n:
-        state = resample_population(state, n_target, rng or np.random.default_rng(0))
+        state = resample_population(state, n_target, rng)
     return from_canonical(state)
