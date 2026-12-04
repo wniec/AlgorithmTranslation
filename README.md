@@ -234,6 +234,16 @@ is stored in every checkpoint (`ckpt["split"]`), and `uv run eval` /
 `uv run eval-switch` default to that held-out set and always drop training
 problems.
 
+**Training mixtures** (`--mixture-fraction f`, default 0): adds MA-BBOB-style
+mixtures (IOH `ManyAffine`, `suite/mixtures.py`) so they make up a fraction `f` of
+each dimension's training problems; `0.5` adds one per BBOB problem. Each mixes
+2-4 of the *training* functions with random weights, sub-function instances and
+a shared optimum in [-4, 4]^D, so a held-out function never gets weight. Ids such
+as `mabbob_f04-10-13_s00017_d10` rebuild the problem exactly (`--mixture-seed`
+picks the set). Test sets never contain mixtures. A mixture evaluates all 24
+BBOB functions per call, about 35 µs per evaluation at D=10 against about 2.5 µs
+for a single function.
+
 **Autosave + evaluation**: every `--save-every` updates (default 1; 0
 disables) the weights are saved to `<out>_upd00001.pt`, `<out>_upd00002.pt`, ... and that checkpoint
 is evaluated on up to `--eval-max-problems` held-out problems per direction

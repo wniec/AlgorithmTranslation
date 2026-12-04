@@ -21,6 +21,7 @@ from algorithm_translation.models.prior import PRIORS
 from algorithm_translation.rl.env import TranslationEnv
 from algorithm_translation.seeding import Stream, derive_seed
 from algorithm_translation.suite import IOHSuite, problem_dim
+from algorithm_translation.suite.mixtures import is_mixture
 from algorithm_translation.tracking import WandbLogger
 
 
@@ -241,6 +242,7 @@ def build_split(args) -> tuple[list[str], list[str]]:
         f"scenario={args.scenario}"
         + (f" ({args.split})" if args.scenario == "lopo" else "")
         + f" | {len(train_ids)} train / {len(test_ids)} held-out problems"
+        + (f" ({n_mix} train mixtures)" if (n_mix := sum(map(is_mixture, train_ids))) else "")
     )
     return train_ids, test_ids
 
