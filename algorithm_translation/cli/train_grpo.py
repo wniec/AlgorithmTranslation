@@ -111,6 +111,33 @@ def parse_args(argv: list[str] | None = None, prog: str | None = None):
         default=1,
         help=">1 collects groups in that many worker processes",
     )
+    # RWR: reward-weighted regression instead of the clipped PG update. Same
+    # rollout, scoring and group-relative advantage; only the update changes.
+    p.add_argument(
+        "--rwr",
+        dest="objective",
+        action="store_const",
+        const="rwr",
+        default="grpo",
+        help="use reward-weighted regression (weighted-MLE, critic-free, no "
+        "importance ratio or clipping) instead of the clipped PG update; "
+        "steadier under the noisy per-segment reward",
+    )
+    p.add_argument(
+        "--rwr-beta",
+        type=float,
+        default=1.0,
+        help="RWR temperature: within each group the actions are weighted by "
+        "softmax(advantage / beta). Small -> greedy on the best action; large "
+        "-> toward the group mean. Ignored without --rwr",
+    )
+    p.add_argument(
+        "--rwr-weight-clip",
+        type=float,
+        default=None,
+        help="AWR-style cap on the pre-normalization exp weights, so one lucky "
+        "draw cannot dominate a group. Ignored without --rwr",
+    )
     p.add_argument("--lr", type=float, default=1e-4)
     add_runtime_args(p)
     add_checkpoint_args(p)
@@ -130,9 +157,9 @@ def main(argv: list[str] | None = None, prog: str | None = None):
     train_ids, test_ids = build_split(args)
     envs = build_envs(args, train_ids)
     print(
-        f"GRPO training {args.algo_a}<->{args.algo_b} | dims={args.dims} "
-        f"| {len(envs)} env(s) | group {args.group_size} x {args.groups_per_update} "
-        f"| device={args.device}"
+        f"{args.objective.upper()} training {args.algo_a}<->{args.algo_b} "
+        f"| dims={args.dims} | {len(envs)} env(s) "
+        f"| group {args.group_size} x {args.groups_per_update} | device={args.device}"
     )
 
     warn_zero_mean_without_prior(args)
@@ -162,8 +189,13 @@ def main(argv: list[str] | None = None, prog: str | None = None):
         device=args.device,
         seed=args.seed,
         n_workers=args.n_workers,
+        objective=args.objective,
+        rwr_beta=args.rwr_beta,
+        rwr_weight_clip=args.rwr_weight_clip,
     )
-    out = args.out or os.path.join("models", f"{args.algo_a}_{args.algo_b}_grpo.pt")
+    out = args.out or os.path.join(
+        "models", f"{args.algo_a}_{args.algo_b}_{args.objective}.pt"
+    )
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     split = split_record(args, train_ids, test_ids)
 
@@ -174,15 +206,15 @@ def main(argv: list[str] | None = None, prog: str | None = None):
             "actor_critic_state_dict": ac.state_dict(),
             **translator_meta(ac.translator),
             "split": split,
-            "trainer": "grpo",
+            "trainer": args.objective,
         }
 
-    logger = build_logger(args, "grpo")
+    logger = build_logger(args, args.objective)
     checkpointer = Checkpointer(args, out, make_ckpt, ac.translator, test_ids, logger)
     train_grpo(ac, envs, cfg, log_fn=logger.log, on_update=checkpointer)
     logger.finish()
     torch.save(make_ckpt(), out)
-    print(f"saved GRPO translator to {out}")
+    print(f"saved {args.objective.upper()} translator to {out}")
 
 
 if __name__ == "__main__":
