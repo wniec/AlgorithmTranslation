@@ -22,6 +22,7 @@ from algorithm_translation.rl.env import TranslationEnv
 from algorithm_translation.seeding import Stream, derive_seed
 from algorithm_translation.suite import IOHSuite, problem_dim
 from algorithm_translation.suite.mixtures import is_mixture
+from algorithm_translation.suite.rubber_ruler import is_rubber
 from algorithm_translation.tracking import WandbLogger
 
 
@@ -252,6 +253,7 @@ def build_split(args) -> tuple[list[str], list[str]]:
         + (f" ({args.split})" if args.scenario == "lopo" else "")
         + f" | {len(train_ids)} train / {len(test_ids)} held-out problems"
         + (f" ({n_mix} train mixtures)" if (n_mix := sum(map(is_mixture, train_ids))) else "")
+        + (f" ({n_rr} rubber-ruler copies)" if (n_rr := sum(map(is_rubber, train_ids))) else "")
     )
     return train_ids, test_ids
 
@@ -275,8 +277,11 @@ class Checkpointer:
         self.make_ckpt = make_ckpt
         self.translator = translator
         self.test_ids = test_ids
-        # Held-in problems: the pure BBOB training problems (no mixtures).
-        self.train_ids = [i for i in (train_ids or ()) if not is_mixture(i)]
+        # Held-in problems: the pure BBOB training problems (no training-only
+        # augmentations -- mixtures or rubber-ruler copies).
+        self.train_ids = [
+            i for i in (train_ids or ()) if not is_mixture(i) and not is_rubber(i)
+        ]
         self.n_train_eval = int(getattr(args, "eval_train_problems", 0) or 0)
         # Held-out eval repeats: --eval-reps if given, else as many optimizer
         # seeds as the training reward averages over (--reward-seeds).

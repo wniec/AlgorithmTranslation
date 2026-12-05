@@ -21,6 +21,11 @@ import re
 import numpy as np
 
 from algorithm_translation.suite.mixtures import is_mixture, mixture_problem
+from algorithm_translation.suite.rubber_ruler import (
+    RubberRulerProblem,
+    is_rubber,
+    parse_rubber_id,
+)
 
 _ID_PATTERN = re.compile(r"^bbob_f(\d+)_i(\d+)_d(\d+)$")
 
@@ -70,6 +75,10 @@ class IOHSuite:
             String of the form ``bbob_f{fid:03d}_i{iid:02d}_d{dim:02d}``, or a
             mixture id (``suite.mixtures.mixture_id``).
         """
+        if is_rubber(problem_id):
+            base_id, _ = parse_rubber_id(problem_id)
+            base = self.get_problem(base_id)
+            return RubberRulerProblem.build(problem_id, base, self.get_problem)
         if is_mixture(problem_id):
             return IOHProblemWrapper(mixture_problem(problem_id))
         m = _ID_PATTERN.match(problem_id)
