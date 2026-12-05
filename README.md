@@ -250,8 +250,22 @@ is evaluated on up to `--eval-max-problems` held-out problems per direction
 (same episodes every time, fixed by `--eval-seed`), each re-run under
 `--eval-reps` optimizer seeds (default: `--reward-seeds`) and averaged. The scores are stored in the
 checkpoint (`ckpt["eval"]`) and, with `--wandb`, logged as `eval/*`
-(`log10_prec/{translated,lossy,cold}`, `win_rate/translated_vs_{lossy,cold}`,
-per direction and averaged under `eval/mean/*`).
+(`log10_prec/{translated,prior,lossy,cold}`, `win_rate/translated_vs_*` on
+final values, per direction and averaged under `eval/mean/*`).
+
+Each episode also runs the **prior** hand-off, the exact training `relative`
+baseline (same seed and hand-off size), and scores every hand-off with the
+training reward's AOCC term. So `reward/relative` (translated minus prior AOCC)
+is directly comparable to the training reward under `--reward-mode relative`.
+`win_rate/aocc_vs_{prior,lossy,cold}` are AOCC-based with ties counted as half
+(`tie_rate/*` reports them). The older `win_rate/translated_vs_*` compare final
+values only and count an exact tie as a loss, and the AOCC floor makes such
+ties common. `by_fn/fNN/{reward/relative,win_rate/aocc_vs_prior}` break both
+down per function. `--eval-train-problems N` also scores N pure BBOB
+*training* problems (mixtures excluded) as `eval_train/*`. Comparing
+`eval_train/*` with `eval/*` isolates the generalization gap; comparing it with
+the training reward isolates the effect of sampled vs mean actions and of
+mixtures.
 
 ## Evaluate (the headline metric)
 

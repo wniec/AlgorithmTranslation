@@ -90,3 +90,50 @@ def test_heldout_metrics_flags_zero_action():
     m = heldout_metrics(mixed)
     assert m["action/nonzero_frac"] == 0.5
     assert math.isclose(m["action/rms"], 0.15) and m["action/max_abs"] == 0.9
+
+
+def test_zero_action_scores_exactly_the_training_baseline():
+    """With a zero action the translated hand-off is the prior, so the eval's
+    ``reward/relative`` (the training reward under --reward-mode relative) is
+    exactly 0 and every AOCC comparison against the prior is a tie."""
+    pair = ActorCritic("PSO", "CMAES", hidden=32, n_layers=1, zero_mean_init=True).translator
+    rows = []
+    for idx, f in enumerate((1, 10)):
+        pid = build_problem_ids({f}, dims=[3], instances=[1])[0]
+        row = evaluate_problem(
+            pair, "PSO", "CMAES", pid, IOHSuite(),
+            fe_multiplier=300, n_individuals=12, seed=0, problem_idx=idx,
+        )
+        assert row is not None
+        for k in ("translated", "prior", "lossy", "cold"):
+            assert math.isfinite(row[f"best_{k}"]) and 0.0 <= row[f"aocc_{k}"] <= 1.0
+        assert math.isclose(row["aocc_translated"], row["aocc_prior"], abs_tol=1e-9)
+        rows.append(row)
+    m = heldout_metrics(rows)
+    assert abs(m["reward/relative"]) < 1e-9
+    assert m["win_rate/aocc_vs_prior"] == 0.5 and m["tie_rate/aocc_vs_prior"] == 1.0
+    assert {k for k in m if k.startswith("by_fn/")} == {
+        "by_fn/f01/reward/relative", "by_fn/f01/win_rate/aocc_vs_prior",
+        "by_fn/f10/reward/relative", "by_fn/f10/win_rate/aocc_vs_prior",
+    }
+
+
+def test_aocc_win_rate_counts_ties_half_and_groups_by_function():
+    def row(pid, t, p):
+        return {"problem_id": pid, "aocc_translated": t, "aocc_prior": p,
+                "best_translated": 1.0, "best_prior": 1.0}
+    rows = [
+        row("bbob_f001_i01_d10", 0.6, 0.5),  # win
+        row("bbob_f001_i02_d10", 0.4, 0.5),  # loss
+        row("bbob_f002_i01_d10", 0.5, 0.5),  # tie
+        row("mabbob_f04-10_s00000_d10", 0.9, 0.5),  # win
+    ]
+    m = heldout_metrics(rows)
+    assert m["win_rate/aocc_vs_prior"] == (1 + 0 + 0.5 + 1) / 4
+    assert m["tie_rate/aocc_vs_prior"] == 0.25
+    assert math.isclose(m["reward/relative"], (0.1 - 0.1 + 0 + 0.4) / 4)
+    assert m["by_fn/f01/win_rate/aocc_vs_prior"] == 0.5
+    assert m["by_fn/f02/win_rate/aocc_vs_prior"] == 0.5
+    assert math.isclose(m["by_fn/mix/reward/relative"], 0.4)
+    # Final values tie exactly: the old strict win rate scores that as a loss.
+    assert m["win_rate/translated_vs_prior"] == 0.0 and m["tie_rate/final_vs_prior"] == 1.0

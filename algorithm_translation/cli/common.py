@@ -173,6 +173,15 @@ def add_checkpoint_args(p: argparse.ArgumentParser) -> None:
         help="held-out problems scored per direction at each autosave",
     )
     p.add_argument(
+        "--eval-train-problems",
+        type=int,
+        default=0,
+        help="also score each autosave on this many *training* BBOB problems "
+        "(mixtures excluded), logged as eval_train/*: the same metrics as the "
+        "held-out eval, so the two separate a generalization gap from a gap "
+        "between the training reward and these metrics. 0 disables",
+    )
+    p.add_argument(
         "--eval-seed",
         type=int,
         default=123,
@@ -257,13 +266,18 @@ class Checkpointer:
     loop's ``on_update`` hook.
     """
 
-    def __init__(self, args, out: str, make_ckpt, translator, test_ids, logger):
+    def __init__(
+        self, args, out: str, make_ckpt, translator, test_ids, logger, train_ids=None
+    ):
         self.args = args
         self.every = args.save_every
         self.stem, self.ext = os.path.splitext(out)
         self.make_ckpt = make_ckpt
         self.translator = translator
         self.test_ids = test_ids
+        # Held-in problems: the pure BBOB training problems (no mixtures).
+        self.train_ids = [i for i in (train_ids or ()) if not is_mixture(i)]
+        self.n_train_eval = int(getattr(args, "eval_train_problems", 0) or 0)
         # Held-out eval repeats: --eval-reps if given, else as many optimizer
         # seeds as the training reward averages over (--reward-seeds).
         eval_reps = getattr(args, "eval_reps", None)
@@ -288,30 +302,37 @@ class Checkpointer:
         torch.save(ckpt, path)
 
         t0 = time.time()
+        metrics = {f"eval/{k}": v for k, v in self._evaluate(self.test_ids, None).items()}
+        if self.n_train_eval and self.train_ids:
+            held_in = self._evaluate(self.train_ids, self.n_train_eval)
+            metrics.update({f"eval_train/{k}": v for k, v in held_in.items()})
+        # Store the scores alongside the weights they belong to.
+        ckpt["eval"] = {"update": done, **metrics}
+        torch.save(ckpt, path)
+
+        self.logger.log({**metrics, "eval/seconds": time.time() - t0}, step=u)
+        summary = ("reward/relative", "win_rate/aocc_vs_prior", "win_rate/translated_vs_lossy",
+                   "log10_prec/translated", "action/nonzero_frac")
+        head = ", ".join(
+            f"{k.removeprefix('eval/')}={v:.3g}"
+            for k, v in metrics.items()
+            if "by_fn/" not in k and any(k.endswith(t) for t in summary)
+        )
+        tqdm.write(f"[checkpoint] update {done}: saved {path} | {head}")
+
+    def _evaluate(self, ids, max_problems) -> dict:
         metrics, _ = evaluate_heldout(
             self.translator,
-            self.test_ids,
+            ids,
             self.directions,
             fe_multiplier=self.args.fe_multiplier,
             n_for=self._n.get,
             seed=self.args.eval_seed,
-            max_problems=self.args.eval_max_problems,
+            max_problems=max_problems or self.args.eval_max_problems,
             suite=IOHSuite(),
             reward_measure=getattr(self.args, "reward_measure", "aocc"),
             aocc_decades=getattr(self.args, "aocc_decades", 4.0),
             seed_reps=self.eval_reps,
             switch_cdb=self.args.switch_cdb,
         )
-        metrics = {f"eval/{k}": v for k, v in metrics.items()}
-        # Store the scores alongside the weights they belong to.
-        ckpt["eval"] = {"update": done, **metrics}
-        torch.save(ckpt, path)
-
-        self.logger.log({**metrics, "eval/seconds": time.time() - t0}, step=u)
-        head = ", ".join(
-            f"{k.removeprefix('eval/')}={v:.3g}"
-            for k, v in metrics.items()
-            if "win_rate" in k or "log10_prec/translated" in k or "reward/" in k
-            or "action/nonzero_frac" in k
-        )
-        tqdm.write(f"[checkpoint] update {done}: saved {path} | {head}")
+        return metrics
