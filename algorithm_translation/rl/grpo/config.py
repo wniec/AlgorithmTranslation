@@ -50,21 +50,6 @@ class GRPOConfig:
     # Rollout workers (as in PPO): each collects whole groups with a frozen
     # copy of the current policy. 1 keeps the single-process path.
     n_workers: int = 1
-    # Learning objective over the collected groups. "grpo" (default) is the
-    # clipped policy-gradient surrogate above. "rwr" is reward-weighted
-    # regression: within each group the sampled actions are weighted by
-    # softmax(advantage / rwr_beta) and the policy is fit to them by weighted
-    # maximum likelihood -- a supervised loss, no importance ratio or clipping,
-    # so it is steadier under the noisy per-segment reward. Same rollout,
-    # scoring and group-relative advantage; only the update changes.
-    objective: str = "grpo"
-    # RWR temperature (units of advantage; of group-std when scale_adv_by_std):
-    # small -> peak on the group's best action (greedy, higher variance),
-    # large -> toward uniform (conservative, ~the group mean).
-    rwr_beta: float = 1.0
-    # AWR-style cap on the (pre-normalization) exp weights, limiting how much a
-    # single lucky draw can dominate a group. None disables it.
-    rwr_weight_clip: float | None = None
 
 
 @dataclass
@@ -83,9 +68,6 @@ class Sample:
     step: Step
     reward: float
     adv: float
-    # RWR only: the normalized within-group weight (sums to 1 per group). Unused
-    # by the GRPO update, which multiplies the clipped ratio by ``adv``.
-    weight: float = 0.0
 
 
 @dataclass
@@ -103,30 +85,3 @@ def group_advantages(rewards, scale_by_std: bool = True, eps: float = 1e-8) -> n
         sd = r.std()
         adv = adv / (sd + eps) if sd > eps else np.zeros_like(adv)
     return adv
-
-
-def rwr_weights(
-    rewards,
-    beta: float,
-    scale_by_std: bool = False,
-    weight_clip: float | None = None,
-    eps: float = 1e-8,
-) -> np.ndarray:
-    """Reward-weighted-regression weights for one group, summing to 1.
-
-    Each action is weighted by ``softmax(advantage / beta)`` over the group,
-    where the advantage is the group-relative one (``group_advantages``). A
-    group whose rewards are all equal gets uniform weights (so the policy is
-    pulled to the group mean -- the same benign behaviour as a zero-advantage
-    GRPO group). ``weight_clip`` caps the pre-normalization exponential so one
-    lucky draw cannot dominate (AWR-style)."""
-    adv = group_advantages(rewards, scale_by_std, eps)
-    logits = adv / max(beta, eps)
-    logits = logits - logits.max()  # numerical stability; invariant under shift
-    w = np.exp(logits)
-    if weight_clip is not None:
-        w = np.minimum(w, weight_clip)
-    total = w.sum()
-    if total <= eps:
-        return np.full_like(w, 1.0 / len(w))
-    return w / total

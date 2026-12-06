@@ -22,7 +22,6 @@ from algorithm_translation.rl.grpo.config import (
     GRPOLog,
     Sample,
     group_advantages,
-    rwr_weights,
 )
 from algorithm_translation.rl.grpo.loop import groups_to_samples, rollout_metrics, train_grpo
 from algorithm_translation.rl.grpo.rollout import (
@@ -30,7 +29,6 @@ from algorithm_translation.rl.grpo.rollout import (
     collect_groups_parallel,
     make_executor,
 )
-from algorithm_translation.rl.grpo.rwr import groups_to_rwr_samples, rwr_update
 from algorithm_translation.rl.grpo.update import update
 
 __all__ = [
@@ -41,12 +39,9 @@ __all__ = [
     "collect_groups",
     "collect_groups_parallel",
     "group_advantages",
-    "groups_to_rwr_samples",
     "groups_to_samples",
     "make_executor",
     "rollout_metrics",
-    "rwr_update",
-    "rwr_weights",
     "train_grpo",
     "update",
 ]

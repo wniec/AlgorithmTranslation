@@ -7,12 +7,7 @@ import numpy as np
 import torch
 
 from algorithm_translation.rl.env import TranslationEnv
-from algorithm_translation.rl.grpo import (
-    GRPOConfig,
-    group_advantages,
-    rwr_weights,
-    train_grpo,
-)
+from algorithm_translation.rl.grpo import GRPOConfig, group_advantages, train_grpo
 from algorithm_translation.rl.policy import ActorCritic
 from algorithm_translation.suite import IOHSuite, build_problem_ids
 
@@ -120,57 +115,6 @@ def test_grpo_runs_and_metrics_finite():
         ):
             assert math.isfinite(row[k]), k
     # The critic is not part of GRPO's optimizer.
-    for k, v in ac.critic.state_dict().items():
-        assert torch.equal(v, critic_before[k]), k
-
-
-def test_rwr_weights():
-    # Normalized, monotone in reward.
-    w = rwr_weights([0.0, 1.0, 2.0], beta=1.0)
-    assert abs(w.sum() - 1.0) < 1e-9
-    assert w[0] < w[1] < w[2]
-    # No signal in the group -> uniform (pulls the policy to the group mean).
-    np.testing.assert_allclose(rwr_weights([0.5, 0.5, 0.5], beta=1.0), np.full(3, 1 / 3))
-    # Large temperature -> toward uniform.
-    np.testing.assert_allclose(
-        rwr_weights([0.0, 1.0, 2.0], beta=1e6), np.full(3, 1 / 3), atol=1e-3
-    )
-    # weight_clip caps how much one draw can dominate.
-    assert rwr_weights([0.0, 0.0, 10.0], beta=1.0, weight_clip=2.0)[2] < 1.0
-
-
-def test_rwr_runs_and_metrics_finite():
-    ac = ActorCritic("PSO", "CMAES", hidden=32, n_layers=1)
-    before = {k: v.clone() for k, v in ac.translator.state_dict().items()}
-    critic_before = {k: v.clone() for k, v in ac.critic.state_dict().items()}
-    cfg = GRPOConfig(
-        updates=2,
-        groups_per_update=3,
-        group_size=4,
-        epochs=2,
-        minibatch_size=8,
-        objective="rwr",
-        rwr_beta=0.5,
-        seed=1,
-        log_every=0,
-    )
-    log = train_grpo(ac, [_env()], cfg)
-    assert len(log.history) == 2
-    for row in log.history:
-        assert row["n_samples"] == 12
-        assert row["clip_frac"] == 0.0  # no clipping in RWR
-        for k in (
-            "policy_loss",
-            "approx_kl",
-            "weight_ess",
-            "weight_max",
-            "mean_return",
-            "policy_std",
-        ):
-            assert math.isfinite(row[k]), k
-        assert 0.0 < row["weight_ess"] <= 1.0 + 1e-6
-    # RWR trained the translator but left the critic untouched.
-    assert any(not torch.equal(v, before[k]) for k, v in ac.translator.state_dict().items())
     for k, v in ac.critic.state_dict().items():
         assert torch.equal(v, critic_before[k]), k
 

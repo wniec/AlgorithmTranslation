@@ -20,7 +20,6 @@ from algorithm_translation.rl.grpo.rollout import (
     collect_groups_parallel,
     make_executor,
 )
-from algorithm_translation.rl.grpo.rwr import groups_to_rwr_samples, rwr_update
 from algorithm_translation.rl.grpo.update import update
 from algorithm_translation.rl.policy import ActorCritic
 
@@ -84,12 +83,8 @@ def train_grpo(ac: ActorCritic, envs, cfg: GRPOConfig, log_fn=None, on_update=No
                 groups = collect_groups_parallel(executor, ac, cfg)
             else:
                 groups = collect_groups(ac, envs, cfg, ep_rng, cfg.groups_per_update, cfg.device)
-            if cfg.objective == "rwr":
-                samples = groups_to_rwr_samples(groups, cfg)
-                m = rwr_update(ac, opt, samples, cfg, update_idx=u)
-            else:
-                samples = groups_to_samples(groups, cfg.scale_adv_by_std)
-                m = update(ac, opt, samples, cfg, update_idx=u)
+            samples = groups_to_samples(groups, cfg.scale_adv_by_std)
+            m = update(ac, opt, samples, cfg, update_idx=u)
             m.update(rollout_metrics(groups))
             m["update"] = u
             log.history.append(m)
