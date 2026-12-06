@@ -5,11 +5,17 @@ exactly as in training (``rl.env.sample_episode_start``), then the target runs
 to the end of the budget under three hand-offs:
 
 * **translated** — the source state run through the translator;
-* **lossy**      — only the shared population (the default without a network);
+* **prior**      — the hand-off available without a network, exactly the
+  training ``relative`` baseline (the computed warm start for a target with a
+  prior, the shared population otherwise);
+* **lossy**      — only the shared population;
 * **cold**       — a fresh target that ignores the source.
 
-Each row also carries the ``coldtarget`` reward of the translated run and the
-size of the deterministic action.
+Each row carries every hand-off's final best value and its AOCC term (the
+training reward's per-run score, ``SwitchScorer.term``), so ``reward/relative``
+is directly comparable to the training reward under ``--reward-mode
+relative``. It also carries the ``coldtarget`` reward of the translated run and
+the size of the deterministic action.
 """
 
 from __future__ import annotations
@@ -20,7 +26,7 @@ import numpy as np
 import torch
 
 from algorithm_translation.models.norm import NormContext
-from algorithm_translation.models.prior import target_population
+from algorithm_translation.models.prior import has_prior, target_population
 from algorithm_translation.rl.env import sample_episode_start
 from algorithm_translation.rl.scoring import SwitchPoint, SwitchScorer
 from algorithm_translation.runs import handoff_size, make_optimizer, problem_cfg, shared_handoff
@@ -36,7 +42,9 @@ from algorithm_translation.state.canonical import (
 )
 from algorithm_translation.suite import IOHSuite
 
-HANDOFFS = ("translated", "lossy", "cold")
+HANDOFFS = ("translated", "prior", "lossy", "cold")
+# Two AOCC terms closer than this count as a tie (half a win).
+AOCC_TIE_TOL = 1e-6
 # An action counts as non-zero when any coordinate exceeds this in magnitude.
 ACTION_ZERO_TOL = 1e-6
 
@@ -169,8 +177,17 @@ def evaluate_problem(
     _, translated_res = scorer.run_target(from_canonical(translated_state), seg_seed)
     lossy = shared_handoff(native_src, n_handoff, target, np.random.default_rng(seg_seed))
     _, lossy_res = scorer.run_target(lossy, seg_seed)
+    if has_prior(target):
+        _, prior_res = scorer.run_target(scorer.relative_baseline_native(seg_seed), seg_seed)
+    else:  # the relative baseline is then the lossy hand-off itself
+        prior_res = lossy_res
     _, cold_res = scorer.run_target(None, seg_seed)
-    results = {"translated": translated_res, "lossy": lossy_res, "cold": cold_res}
+    results = {
+        "translated": translated_res,
+        "prior": prior_res,
+        "lossy": lossy_res,
+        "cold": cold_res,
+    }
 
     return {
         "problem_id": problem_id,
@@ -180,6 +197,7 @@ def evaluate_problem(
             f"best_{k}": float(r.get("best_so_far_y", float("inf")))
             for k, r in results.items()
         },
+        **{f"aocc_{k}": scorer.term(r) for k, r in results.items()},
         "reward_coldtarget": scorer.term(translated_res)
         - scorer.baseline("coldtarget", seg_seed),
         # A policy collapsed to (or stuck at) the all-zero action shows here.
@@ -188,25 +206,70 @@ def evaluate_problem(
     }
 
 
-def heldout_metrics(rows) -> dict:
+def function_label(problem_id: str) -> str:
+    """``f01`` ... ``f24`` for a BBOB id, ``mix`` for a training mixture."""
+    if problem_id.startswith("bbob_f"):
+        return f"f{int(problem_id[6:9]):02d}"
+    return "mix" if problem_id.startswith("mabbob_") else "other"
+
+
+def _aocc_wins(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Per-row win score of AOCC ``a`` over ``b`` (1 win, 0.5 tie, 0 loss)
+    and the tie mask."""
+    tie = np.abs(a - b) <= AOCC_TIE_TOL
+    return np.where(tie, 0.5, (a > b).astype(float)), tie
+
+
+def heldout_metrics(rows, by_function: bool = True) -> dict:
     """Aggregate the rows of one direction into scalar metrics.
 
-    ``log10_prec/*`` is the mean log10 of ``best_y - optimum`` (clipped at 1e-8;
-    lower = better), comparable across problems of very different scale;
-    ``win_rate/*`` is the fraction of rows where translated is strictly better
-    than the named baseline.
+    * ``log10_prec/*``: mean log10 of ``best_y - optimum`` (clipped at 1e-8;
+      lower = better), comparable across problems of very different scale.
+    * ``win_rate/translated_vs_*``: fraction of rows where translated ends
+      strictly better (final best value; an exact tie counts as a loss, kept
+      for continuity with earlier runs); ``tie_rate/final_vs_*`` the ties.
+    * ``reward/relative``: mean AOCC of translated minus prior: the training
+      reward under ``--reward-mode relative``, on these problems.
+    * ``win_rate/aocc_vs_*``: AOCC-based, ties (within ``AOCC_TIE_TOL``) count
+      half; ``tie_rate/aocc_vs_*`` the ties. This is what training optimizes.
+    * ``by_fn/<fNN>/...``: ``reward/relative`` and ``win_rate/aocc_vs_prior``
+      per BBOB function (``mix`` for mixtures), with ``by_function``.
     """
     if not rows:
         return {"n_problems": 0}
-    best = {k: np.array([r[f"best_{k}"] for r in rows]) for k in HANDOFFS}
+    handoffs = [k for k in HANDOFFS if all(f"best_{k}" in r for r in rows)]
+    best = {k: np.array([r[f"best_{k}"] for r in rows]) for k in handoffs}
     opt = np.array([r.get("optimum", np.nan) for r in rows])
     m = {"n_problems": len(rows)}
     if np.isfinite(opt).all():
-        for k in HANDOFFS:
+        for k in handoffs:
             prec = np.maximum(best[k] - opt, 1e-8)
             m[f"log10_prec/{k}"] = float(np.log10(prec).mean())
-    for k in ("lossy", "cold"):
+    for k in handoffs:
+        if k == "translated":
+            continue
         m[f"win_rate/translated_vs_{k}"] = float((best["translated"] < best[k]).mean())
+        m[f"tie_rate/final_vs_{k}"] = float((best["translated"] == best[k]).mean())
+
+    aocc_keys = [k for k in HANDOFFS if all(f"aocc_{k}" in r for r in rows)]
+    if "translated" in aocc_keys:
+        aocc = {k: np.array([r[f"aocc_{k}"] for r in rows]) for k in aocc_keys}
+        for k in aocc_keys:
+            if k == "translated":
+                continue
+            wins, tie = _aocc_wins(aocc["translated"], aocc[k])
+            m[f"win_rate/aocc_vs_{k}"] = float(wins.mean())
+            m[f"tie_rate/aocc_vs_{k}"] = float(tie.mean())
+        if "prior" in aocc:
+            diff = aocc["translated"] - aocc["prior"]
+            m["reward/relative"] = float(diff.mean())
+            if by_function:
+                labels = np.array([function_label(r.get("problem_id", "")) for r in rows])
+                for f in sorted(set(labels)):
+                    sel = labels == f
+                    wins, _ = _aocc_wins(aocc["translated"][sel], aocc["prior"][sel])
+                    m[f"by_fn/{f}/reward/relative"] = float(diff[sel].mean())
+                    m[f"by_fn/{f}/win_rate/aocc_vs_prior"] = float(wins.mean())
     rc = [r["reward_coldtarget"] for r in rows if "reward_coldtarget" in r]
     if rc:
         m["reward/coldtarget"] = float(np.mean(rc))

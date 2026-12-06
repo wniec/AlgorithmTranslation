@@ -57,7 +57,6 @@ def test_madde_to_bobyqa_hands_over_bobyqas_default_population():
         IOHSuite(),
         fe_multiplier=300,
         n_individuals=None,
-        random_start=False,
         seed=0,
     )
     for _ in range(50):

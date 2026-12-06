@@ -136,8 +136,7 @@ Shared across both trainers:
 
 - **Environment** (`algorithm_translation/rl/env.py`, a `gymnasium.Env`): one episode is a BBOB run
   with a single hand-off at a log-sampled switch point (the target then runs to
-  the end of the budget; `--fixed-order` makes every switch `algo_a → algo_b`,
-  otherwise the direction is random per episode); the observation is the source optimizer's
+  the end of the budget; every switch is `algo_a → algo_b`); the observation is the source optimizer's
   state, the action is the target optimizer's state (the translation). Each algo
   may run its own population size (`--n-individuals-a` / `--n-individuals-b`); the
   action is decoded onto the source's `N` and the assembled warm-start resized to
@@ -234,14 +233,38 @@ is stored in every checkpoint (`ckpt["split"]`), and `uv run eval` /
 `uv run eval-switch` default to that held-out set and always drop training
 problems.
 
+**Training mixtures** (`--mixture-fraction f`, default 0): adds MA-BBOB-style
+mixtures (IOH `ManyAffine`, `suite/mixtures.py`) so they make up a fraction `f` of
+each dimension's training problems; `0.5` adds one per BBOB problem. Each mixes
+2-4 of the *training* functions with random weights, sub-function instances and
+a shared optimum in [-4, 4]^D, so a held-out function never gets weight. Ids such
+as `mabbob_f04-10-13_s00017_d10` rebuild the problem exactly (`--mixture-seed`
+picks the set). Test sets never contain mixtures. A mixture evaluates all 24
+BBOB functions per call, about 35 µs per evaluation at D=10 against about 2.5 µs
+for a single function.
+
 **Autosave + evaluation**: every `--save-every` updates (default 1; 0
 disables) the weights are saved to `<out>_upd00001.pt`, `<out>_upd00002.pt`, ... and that checkpoint
 is evaluated on up to `--eval-max-problems` held-out problems per direction
 (same episodes every time, fixed by `--eval-seed`), each re-run under
 `--eval-reps` optimizer seeds (default: `--reward-seeds`) and averaged. The scores are stored in the
 checkpoint (`ckpt["eval"]`) and, with `--wandb`, logged as `eval/*`
-(`log10_prec/{translated,lossy,cold}`, `win_rate/translated_vs_{lossy,cold}`,
-per direction and averaged under `eval/mean/*`).
+(`log10_prec/{translated,prior,lossy,cold}`, `win_rate/translated_vs_*` on
+final values, per direction and averaged under `eval/mean/*`).
+
+Each episode also runs the **prior** hand-off, the exact training `relative`
+baseline (same seed and hand-off size), and scores every hand-off with the
+training reward's AOCC term. So `reward/relative` (translated minus prior AOCC)
+is directly comparable to the training reward under `--reward-mode relative`.
+`win_rate/aocc_vs_{prior,lossy,cold}` are AOCC-based with ties counted as half
+(`tie_rate/*` reports them). The older `win_rate/translated_vs_*` compare final
+values only and count an exact tie as a loss, and the AOCC floor makes such
+ties common. `by_fn/fNN/{reward/relative,win_rate/aocc_vs_prior}` break both
+down per function. `--eval-train-problems N` also scores N pure BBOB
+*training* problems (mixtures excluded) as `eval_train/*`. Comparing
+`eval_train/*` with `eval/*` isolates the generalization gap; comparing it with
+the training reward isolates the effect of sampled vs mean actions and of
+mixtures.
 
 ## Evaluate (the headline metric)
 

@@ -6,7 +6,7 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1                     # one training process; parallelism is via --n-workers, not MPI
 #SBATCH --cpus-per-task=32              # 30 rollout workers + main + headroom; keep >= (--n-workers + 1)
-#SBATCH --mem-per-cpu=16G
+#SBATCH --mem-per-cpu=4G
 #SBATCH --time=48:00:00                # 1000 updates; adjust to your measured s/upd (watch the tqdm bar)
 #SBATCH --output=logs/%x-%j.out
 #SBATCH --error=logs/%x-%j.err
@@ -16,9 +16,9 @@
 set -euo pipefail
 
 # --- what to train ------------------------------------------------------ #
-ALGO1="${1:-${ALGO1:-PSO}}"         # first optimizer (algo_a)
+ALGO1="${1:-${ALGO1:-MADDE}}"         # first optimizer (algo_a)
 ALGO2="${2:-${ALGO2:-CMAES}}"       # second optimizer (algo_b)
-TRAINER="${3:-${TRAINER:-ppo}}"     # ppo | grpo
+TRAINER="${3:-${TRAINER:-grpo}}"     # ppo | grpo
 
 case "${TRAINER,,}" in
   ppo)  TRAINER=ppo ;;
@@ -52,13 +52,17 @@ if [[ ! -f .env ]]; then
 fi
 
 COMMON_ARGS=(
-  --dims 5 --fe-multiplier 1000 --switch-cdb 9 --updates 1000
-  --fixed-order --n-workers 14 --reward-seeds 4 --ent-coef 1e-3
-  --reward-mode relative
+  --dims 2 3 5 10 --fe-multiplier 1000 --switch-cdb 14 --updates 1000
+  --n-workers 30 --reward-seeds 4 --ent-coef 1e-3
+  --reward-mode relative --cov-rank 4 --rubber-ruler-fraction 0.5
+  --lr 1e-4 --std-lr-mult 5 --log-std-init -1.5
+  --zero-mean-init --mixture-fraction 0.9
 )
 # Options for one trainer only (see `uv run train --ppo --help` / `uv run train --grpo --help`).
 PPO_ARGS=()
-GRPO_ARGS=(--group-size 8 --groups-per-update 128)
+GRPO_ARGS=(--group-size 5 --groups-per-update 128
+           --epochs 8 --target-kl 0.05
+           )
 
 if [[ "${TRAINER}" == ppo ]]; then
   EXTRA_ARGS=("${PPO_ARGS[@]}")

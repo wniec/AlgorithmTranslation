@@ -192,7 +192,6 @@ def test_relative_baseline_into_bobyqa_is_the_computed_model():
         IOHSuite(),
         fe_multiplier=200,
         n_individuals=12,
-        random_start=False,
         reward_mode="relative",
         seed=3,
     )

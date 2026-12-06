@@ -16,6 +16,8 @@ from __future__ import annotations
 import argparse
 
 from algorithm_translation.suite.bbob_splits import SCENARIOS, problem_dim, scenario_split
+from algorithm_translation.suite.mixtures import add_mixtures
+from algorithm_translation.suite.rubber_ruler import add_rubber_ruler
 
 
 def add_scenario_args(p: argparse.ArgumentParser, *, for_eval: bool = False) -> None:
@@ -66,10 +68,39 @@ def add_scenario_args(p: argparse.ArgumentParser, *, for_eval: bool = False) -> 
     p.add_argument(
         "--split-seed", type=int, default=0, help="seed for --split random"
     )
+    if not for_eval:
+        p.add_argument(
+            "--mixture-fraction",
+            type=float,
+            default=0.0,
+            help="fraction of the training problems that are MA-BBOB-style "
+            "mixtures of 2-4 *training* functions (suite/mixtures.py); held-out "
+            "functions never get weight. 0.5 adds one mixture per BBOB problem",
+        )
+        p.add_argument(
+            "--mixture-seed", type=int, default=0, help="seed for the mixtures"
+        )
+        p.add_argument(
+            "--rubber-ruler-fraction",
+            type=float,
+            default=0.0,
+            help="fraction of the training problems that are rubber-ruler "
+            "copies: BBOB training problems with their objective values warped "
+            "by a random strictly-increasing map (suite/rubber_ruler.py, "
+            "arXiv:2611.20440 Eq. 9). Augments the value scale the policy sees "
+            "without changing the landscape; cheap (plain BBOB, no MA-BBOB tax). "
+            "0.5 adds one warped copy per BBOB problem",
+        )
+        p.add_argument(
+            "--rubber-ruler-seed",
+            type=int,
+            default=0,
+            help="seed for the rubber-ruler warps",
+        )
 
 
 def split_from_args(args) -> tuple[list[str], list[str]]:
-    return scenario_split(
+    train_ids, test_ids = scenario_split(
         args.scenario,
         args.dims or [2, 3, 5],
         split=args.split,
@@ -78,6 +109,16 @@ def split_from_args(args) -> tuple[list[str], list[str]]:
         test_instances=args.test_instances,
         seed=args.split_seed,
     )
+    # Mixtures only ever extend the training side (absent for the evaluators).
+    fraction = getattr(args, "mixture_fraction", 0.0)
+    train_ids = add_mixtures(train_ids, fraction, getattr(args, "mixture_seed", 0))
+    # Rubber-ruler copies warp the value scale of BBOB training problems; also
+    # training-only, and applied after mixtures so they only ever wrap BBOB.
+    rr_fraction = getattr(args, "rubber_ruler_fraction", 0.0)
+    train_ids = add_rubber_ruler(
+        train_ids, rr_fraction, getattr(args, "rubber_ruler_seed", 0)
+    )
+    return train_ids, test_ids
 
 
 def split_record(args, train_ids, test_ids) -> dict:
@@ -91,6 +132,8 @@ def split_record(args, train_ids, test_ids) -> dict:
         # Training switch-point distribution, so standalone evaluators can
         # replay held-out episodes from the same distribution.
         "switch_cdb": float(getattr(args, "switch_cdb", 1.0)),
+        "mixture_fraction": float(getattr(args, "mixture_fraction", 0.0)),
+        "rubber_ruler_fraction": float(getattr(args, "rubber_ruler_fraction", 0.0)),
     }
 
 

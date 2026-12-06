@@ -22,7 +22,6 @@ def _env(reward_mode="noswitch", **kw):
         fe_multiplier=200,
         n_individuals=12,
         reward_mode=reward_mode,
-        random_start=False,
         seed=0,
         **kw,
     )

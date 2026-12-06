@@ -178,7 +178,9 @@ def main(argv: list[str] | None = None, prog: str | None = None):
         }
 
     logger = build_logger(args, "grpo")
-    checkpointer = Checkpointer(args, out, make_ckpt, ac.translator, test_ids, logger)
+    checkpointer = Checkpointer(
+        args, out, make_ckpt, ac.translator, test_ids, logger, train_ids=train_ids
+    )
     train_grpo(ac, envs, cfg, log_fn=logger.log, on_update=checkpointer)
     logger.finish()
     torch.save(make_ckpt(), out)

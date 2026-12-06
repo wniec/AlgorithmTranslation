@@ -20,7 +20,7 @@ import numpy as np
 
 from algorithm_translation.cli import ALGO_CHOICES, make_parser, population_sizes
 from algorithm_translation.cli.scenario import add_scenario_args, resolve_test_ids
-from algorithm_translation.evaluation.heldout import HANDOFFS, evaluate_heldout
+from algorithm_translation.evaluation.heldout import HANDOFFS, evaluate_heldout, heldout_metrics
 from algorithm_translation.train_loop import (
     load_checkpoint_split,
     load_translator,
@@ -40,6 +40,20 @@ def summarize(rows, source, target):
     wins = int((best["translated"] < best["lossy"]).sum())
     ties = int(np.isclose(best["translated"], best["lossy"]).sum())
     print(f"  translated beats lossy on {wins}/{len(rows)} problems ({ties} ties)")
+    # What training optimizes: AOCC against the prior (ties count half).
+    m = heldout_metrics(rows)
+    if "reward/relative" in m:
+        print(
+            f"  AOCC vs prior: reward/relative={m['reward/relative']:+.4f}  "
+            f"win_rate={m['win_rate/aocc_vs_prior']:.3f}  "
+            f"ties={m['tie_rate/aocc_vs_prior']:.3f}"
+        )
+        fns = sorted({k.split("/")[1] for k in m if k.startswith("by_fn/")})
+        for f in fns:
+            print(
+                f"    {f}: reward/relative={m[f'by_fn/{f}/reward/relative']:+.4f}  "
+                f"win_rate={m[f'by_fn/{f}/win_rate/aocc_vs_prior']:.3f}"
+            )
 
 
 def parse_args():
@@ -67,6 +81,12 @@ def parse_args():
     )
     p.add_argument("--seed", type=int, default=123)
     p.add_argument("--device", default="cpu")
+    p.add_argument(
+        "--both-directions",
+        action="store_true",
+        help="also evaluate algo_b -> algo_a. OFF by default: the env start is "
+        "deterministic (always algo_a -> algo_b), so the reverse is untrained.",
+    )
     return p.parse_args()
 
 
@@ -82,7 +102,9 @@ def main():
     if switch_cdb is None:
         switch_cdb = float((ckpt_split or {}).get("switch_cdb") or 1.0)
 
-    directions = ((args.algo_a, args.algo_b), (args.algo_b, args.algo_a))
+    directions = [(args.algo_a, args.algo_b)]
+    if args.both_directions:
+        directions.append((args.algo_b, args.algo_a))
     _, rows = evaluate_heldout(
         pair,
         test_ids,

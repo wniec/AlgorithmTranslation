@@ -90,7 +90,7 @@ def test_ppo_autosaves_and_evaluates_heldout(tmp_path):
     argv = [
         "--ppo", "PSO", "CMAES", "-d", "2", "--scenario", "lopo",
         "--functions", "1", "2", "4", "6", "--instances", "1",
-        "--fe-multiplier", "200", "--n-individuals", "12", "--fixed-order",
+        "--fe-multiplier", "200", "--n-individuals", "12",
         "--updates", "2", "--rollout-steps", "16", "--minibatch-size", "8",
         "--ppo-epochs", "1", "--hidden", "16", "--n-layers", "1",
         "--save-every", "1", "--eval-max-problems", "1", "--device", "cpu",
@@ -111,4 +111,4 @@ def test_ppo_autosaves_and_evaluates_heldout(tmp_path):
     assert "eval/PSO_to_CMAES/win_rate/translated_vs_lossy" in ev
     assert "eval/PSO_to_CMAES/reward/coldtarget" in ev
     assert "eval/PSO_to_CMAES/action/nonzero_frac" in ev
-    assert "eval/CMAES_to_PSO/n_problems" not in ev  # --fixed-order: one direction
+    assert "eval/CMAES_to_PSO/n_problems" not in ev  # deterministic start: one direction

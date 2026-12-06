@@ -21,6 +21,8 @@ from algorithm_translation.models.prior import PRIORS
 from algorithm_translation.rl.env import TranslationEnv
 from algorithm_translation.seeding import Stream, derive_seed
 from algorithm_translation.suite import IOHSuite, problem_dim
+from algorithm_translation.suite.mixtures import is_mixture
+from algorithm_translation.suite.rubber_ruler import is_rubber
 from algorithm_translation.tracking import WandbLogger
 
 
@@ -57,12 +59,6 @@ def add_env_args(p: argparse.ArgumentParser) -> None:
         default=1.0,
         help="base of the switch-point log-FE warp: 1.0 (default) = plain "
         "log-uniform; >1 moves the switch earlier; 0<cdb<1 later.",
-    )
-    p.add_argument(
-        "--fixed-order",
-        action="store_true",
-        help="always switch algo_a -> algo_b; by default each episode's "
-        "direction is drawn at random",
     )
     p.add_argument(
         "--endpoint-reward",
@@ -172,6 +168,15 @@ def add_checkpoint_args(p: argparse.ArgumentParser) -> None:
         help="held-out problems scored per direction at each autosave",
     )
     p.add_argument(
+        "--eval-train-problems",
+        type=int,
+        default=0,
+        help="also score each autosave on this many *training* BBOB problems "
+        "(mixtures excluded), logged as eval_train/*: the same metrics as the "
+        "held-out eval, so the two separate a generalization gap from a gap "
+        "between the training reward and these metrics. 0 disables",
+    )
+    p.add_argument(
         "--eval-seed",
         type=int,
         default=123,
@@ -211,7 +216,6 @@ def build_envs(args, train_ids: list[str]) -> list[TranslationEnv]:
                 n_individuals_b=args.n_individuals_b,
                 reward_mode=args.reward_mode,
                 switch_cdb=args.switch_cdb,
-                random_start=not args.fixed_order,
                 scale_feature=getattr(args, "scale_feature", False),
                 use_ela=getattr(args, "use_ela", False),
                 reward_seeds=getattr(args, "reward_seeds", 1),
@@ -241,6 +245,8 @@ def build_split(args) -> tuple[list[str], list[str]]:
         f"scenario={args.scenario}"
         + (f" ({args.split})" if args.scenario == "lopo" else "")
         + f" | {len(train_ids)} train / {len(test_ids)} held-out problems"
+        + (f" ({n_mix} train mixtures)" if (n_mix := sum(map(is_mixture, train_ids))) else "")
+        + (f" ({n_rr} rubber-ruler copies)" if (n_rr := sum(map(is_rubber, train_ids))) else "")
     )
     return train_ids, test_ids
 
@@ -255,13 +261,21 @@ class Checkpointer:
     loop's ``on_update`` hook.
     """
 
-    def __init__(self, args, out: str, make_ckpt, translator, test_ids, logger):
+    def __init__(
+        self, args, out: str, make_ckpt, translator, test_ids, logger, train_ids=None
+    ):
         self.args = args
         self.every = args.save_every
         self.stem, self.ext = os.path.splitext(out)
         self.make_ckpt = make_ckpt
         self.translator = translator
         self.test_ids = test_ids
+        # Held-in problems: the pure BBOB training problems (no training-only
+        # augmentations -- mixtures or rubber-ruler copies).
+        self.train_ids = [
+            i for i in (train_ids or ()) if not is_mixture(i) and not is_rubber(i)
+        ]
+        self.n_train_eval = int(getattr(args, "eval_train_problems", 0) or 0)
         # Held-out eval repeats: --eval-reps if given, else as many optimizer
         # seeds as the training reward averages over (--reward-seeds).
         eval_reps = getattr(args, "eval_reps", None)
@@ -272,9 +286,9 @@ class Checkpointer:
         self.eval_reps = int(eval_reps)
         self.logger = logger
         self._n = population_sizes(args)
+        # Training is deterministic start (algo_a -> algo_b), so eval scores
+        # only that direction.
         self.directions = [(args.algo_a, args.algo_b)]
-        if not args.fixed_order:  # training sees both directions -> score both
-            self.directions.append((args.algo_b, args.algo_a))
 
     def __call__(self, u: int, train_log) -> None:
         done = u + 1  # updates completed so far
@@ -286,30 +300,37 @@ class Checkpointer:
         torch.save(ckpt, path)
 
         t0 = time.time()
+        metrics = {f"eval/{k}": v for k, v in self._evaluate(self.test_ids, None).items()}
+        if self.n_train_eval and self.train_ids:
+            held_in = self._evaluate(self.train_ids, self.n_train_eval)
+            metrics.update({f"eval_train/{k}": v for k, v in held_in.items()})
+        # Store the scores alongside the weights they belong to.
+        ckpt["eval"] = {"update": done, **metrics}
+        torch.save(ckpt, path)
+
+        self.logger.log({**metrics, "eval/seconds": time.time() - t0}, step=u)
+        summary = ("reward/relative", "win_rate/aocc_vs_prior", "win_rate/translated_vs_lossy",
+                   "log10_prec/translated", "action/nonzero_frac")
+        head = ", ".join(
+            f"{k.removeprefix('eval/')}={v:.3g}"
+            for k, v in metrics.items()
+            if "by_fn/" not in k and any(k.endswith(t) for t in summary)
+        )
+        tqdm.write(f"[checkpoint] update {done}: saved {path} | {head}")
+
+    def _evaluate(self, ids, max_problems) -> dict:
         metrics, _ = evaluate_heldout(
             self.translator,
-            self.test_ids,
+            ids,
             self.directions,
             fe_multiplier=self.args.fe_multiplier,
             n_for=self._n.get,
             seed=self.args.eval_seed,
-            max_problems=self.args.eval_max_problems,
+            max_problems=max_problems or self.args.eval_max_problems,
             suite=IOHSuite(),
             reward_measure=getattr(self.args, "reward_measure", "aocc"),
             aocc_decades=getattr(self.args, "aocc_decades", 4.0),
             seed_reps=self.eval_reps,
             switch_cdb=self.args.switch_cdb,
         )
-        metrics = {f"eval/{k}": v for k, v in metrics.items()}
-        # Store the scores alongside the weights they belong to.
-        ckpt["eval"] = {"update": done, **metrics}
-        torch.save(ckpt, path)
-
-        self.logger.log({**metrics, "eval/seconds": time.time() - t0}, step=u)
-        head = ", ".join(
-            f"{k.removeprefix('eval/')}={v:.3g}"
-            for k, v in metrics.items()
-            if "win_rate" in k or "log10_prec/translated" in k or "reward/" in k
-            or "action/nonzero_frac" in k
-        )
-        tqdm.write(f"[checkpoint] update {done}: saved {path} | {head}")
+        return metrics
