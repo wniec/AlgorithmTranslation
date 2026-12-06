@@ -66,11 +66,11 @@ def test_switch_runs_target_to_end_of_budget():
     assert info["n_fe"] >= env._max_fe - env.n_b
 
 
-def test_fixed_order_always_switches_a_to_b():
+def test_start_is_deterministic_a_to_b():
     pids = build_problem_ids({1, 2}, dims=[2], instances=[1])
     env = TranslationEnv(
         "PSO", "CMAES", pids, IOHSuite(), fe_multiplier=200, n_individuals=12,
-        random_start=False, seed=0,
+        seed=0,
     )
     for _ in range(4):
         obs, _ = env.reset()
@@ -285,7 +285,6 @@ def _env_independent_sizes(seed=0, n_a=8, n_b=20):
         fe_multiplier=200,
         n_individuals_a=n_a,
         n_individuals_b=n_b,
-        random_start=False,  # PSO -> CMAES first, so the sizes are predictable
         seed=seed,
     )
 

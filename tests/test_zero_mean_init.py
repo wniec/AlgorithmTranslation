@@ -64,7 +64,6 @@ def test_training_moves_the_mean_away_from_zero():
         fe_multiplier=200,
         n_individuals=12,
         reward_mode="noswitch",
-        random_start=False,
         seed=0,
     )
     cfg = GRPOConfig(

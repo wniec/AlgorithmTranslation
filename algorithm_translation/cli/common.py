@@ -61,12 +61,6 @@ def add_env_args(p: argparse.ArgumentParser) -> None:
         "log-uniform; >1 moves the switch earlier; 0<cdb<1 later.",
     )
     p.add_argument(
-        "--fixed-order",
-        action="store_true",
-        help="always switch algo_a -> algo_b; by default each episode's "
-        "direction is drawn at random",
-    )
-    p.add_argument(
         "--endpoint-reward",
         dest="reward_measure",
         action="store_const",
@@ -222,7 +216,6 @@ def build_envs(args, train_ids: list[str]) -> list[TranslationEnv]:
                 n_individuals_b=args.n_individuals_b,
                 reward_mode=args.reward_mode,
                 switch_cdb=args.switch_cdb,
-                random_start=not args.fixed_order,
                 scale_feature=getattr(args, "scale_feature", False),
                 use_ela=getattr(args, "use_ela", False),
                 reward_seeds=getattr(args, "reward_seeds", 1),
@@ -293,9 +286,9 @@ class Checkpointer:
         self.eval_reps = int(eval_reps)
         self.logger = logger
         self._n = population_sizes(args)
+        # Training is deterministic start (algo_a -> algo_b), so eval scores
+        # only that direction.
         self.directions = [(args.algo_a, args.algo_b)]
-        if not args.fixed_order:  # training sees both directions -> score both
-            self.directions.append((args.algo_b, args.algo_a))
 
     def __call__(self, u: int, train_log) -> None:
         done = u + 1  # updates completed so far

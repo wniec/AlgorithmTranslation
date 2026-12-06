@@ -183,7 +183,6 @@ def _env(**kw):
         IOHSuite(),
         fe_multiplier=200,
         n_individuals=12,
-        random_start=False,
         reward_mode="relative",
         **kw,
     )
@@ -207,7 +206,6 @@ def test_baseline_into_pso_stays_the_lossy_default():
         IOHSuite(),
         fe_multiplier=200,
         n_individuals=12,
-        random_start=False,
         reward_mode="relative",
         seed=3,
     )

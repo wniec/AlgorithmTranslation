@@ -84,7 +84,6 @@ class TranslationEnv(gym.Env):
         n_individuals_b: int | None = None,
         reward_mode: str | Sequence[str] = "relative",
         switch_cdb: float = 1.0,
-        random_start: bool = True,
         scale_feature: bool = False,
         use_ela: bool = False,
         reward_seeds: int = 1,
@@ -95,8 +94,6 @@ class TranslationEnv(gym.Env):
         """
         reward_mode: one mode, an alias or a list of modes to sum (see
             ``rl.scoring``).
-        random_start: draw the switch direction per episode (False: always
-            ``algo_a -> algo_b``).
         scale_feature: add log10 of the initial optimum gap to the critic
             context, so the critic can tell problems of different magnitude
             apart (the rest of the context is scale-invariant).
@@ -131,7 +128,6 @@ class TranslationEnv(gym.Env):
         self.n_a = n_individuals_a if n_individuals_a is not None else n_individuals
         self.n_b = n_individuals_b if n_individuals_b is not None else n_individuals
         self.switch_cdb = switch_cdb
-        self.random_start = random_start
         self.scale_feature = scale_feature
         self.use_ela = use_ela
         self.context_dim = 2 + int(scale_feature) + (ELA_DIM if use_ela else 0)
@@ -268,10 +264,8 @@ class TranslationEnv(gym.Env):
             for j in range(self.reward_seeds)
         ]
 
-        if self.random_start and rng.random() < 0.5:
-            start_algo, other_algo = self.algo_b, self.algo_a
-        else:
-            start_algo, other_algo = self.algo_a, self.algo_b
+        # The switch is always algo_a -> algo_b (deterministic start).
+        start_algo, other_algo = self.algo_a, self.algo_b
 
         self._switch_fe, x_probe, y_probe = sample_episode_start(
             self._problem, self._max_fe, pop, rng, self.switch_cdb
@@ -401,7 +395,6 @@ class TranslationEnv(gym.Env):
             "n_individuals_b": self.n_b,
             "reward_mode": self.reward_mode,
             "switch_cdb": self.switch_cdb,
-            "random_start": self.random_start,
             "scale_feature": self.scale_feature,
             "use_ela": self.use_ela,
             "reward_seeds": self.reward_seeds,

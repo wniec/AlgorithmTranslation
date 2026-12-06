@@ -136,8 +136,7 @@ Shared across both trainers:
 
 - **Environment** (`algorithm_translation/rl/env.py`, a `gymnasium.Env`): one episode is a BBOB run
   with a single hand-off at a log-sampled switch point (the target then runs to
-  the end of the budget; `--fixed-order` makes every switch `algo_a → algo_b`,
-  otherwise the direction is random per episode); the observation is the source optimizer's
+  the end of the budget; every switch is `algo_a → algo_b`); the observation is the source optimizer's
   state, the action is the target optimizer's state (the translation). Each algo
   may run its own population size (`--n-individuals-a` / `--n-individuals-b`); the
   action is decoded onto the source's `N` and the assembled warm-start resized to

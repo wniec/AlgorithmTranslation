@@ -42,7 +42,7 @@ def test_id_round_trip():
 
 def test_psi_is_a_normalized_increasing_map():
     for seed in range(20):
-        t, psi = psi_grid(seed)
+        _, psi = psi_grid(seed)
         assert psi[0] == pytest.approx(0.0, abs=1e-12)
         assert psi[-1] == pytest.approx(1.0, abs=1e-12)
         assert np.all(np.diff(psi) > 0)  # strictly increasing
@@ -110,7 +110,7 @@ def test_env_scores_a_handoff_on_a_warped_problem():
     pid = rubber_id("bbob_f015_i01_d05", 1)
     env = TranslationEnv(
         "MADDE", "CMAES", [pid], IOHSuite(), fe_multiplier=300,
-        reward_mode="absolute", random_start=False, seed=0,
+        reward_mode="absolute", seed=0,
     )
     for _ in range(50):
         obs, _ = env.reset()

@@ -126,7 +126,7 @@ class RubberRulerProblem:
     same interface the optimizers and env expect (dimension, bounds, optimum,
     call)."""
 
-    __slots__ = ("_p", "_f_min", "_span", "_t", "_psi")
+    __slots__ = ("_f_min", "_p", "_psi", "_span", "_t")
 
     def __init__(self, base, f_min: float, f_max: float, t: np.ndarray, psi: np.ndarray):
         self._p = base
@@ -161,7 +161,7 @@ class RubberRulerProblem:
         return self._f_min + self._span * psi
 
     @classmethod
-    def build(cls, problem_id: str, base, build_base) -> "RubberRulerProblem":
+    def build(cls, problem_id: str, base, build_base) -> RubberRulerProblem:
         """Wrap ``base`` (the live problem for ``problem_id``). ``build_base``
         builds a throwaway base from a base id, for the ``f_max`` sample."""
         _, seed = parse_rubber_id(problem_id)
