@@ -1,7 +1,7 @@
 """Benchmark a translating switcher on held-out BBOB problems.
 
     uv run eval-switch PSO CMAES --model models/PSO_CMAES_ppo.pt \
-        --n-switches 6 --fe-multiplier 2000 --cdb 1.0 --switch-mode random
+        --n-switches 6 --fe-multiplier 2000 --switch-cdb 1.0 --switch-mode random
 
 An *agent* runs each BBOB problem for the full FE budget while **randomly
 switching** between the two named algorithms across ``--n-switches + 1``
@@ -33,13 +33,15 @@ precision ``best_y - optimum`` is clipped to [1e-8, 1e8], log10-normalized, and
 a fixed precision-target ladder (1e-3, 1e-4, ..., 1e-7).
 
 Switch points come from one of two modes (``--switch-mode``), both honoring the
-concentration-of-decision-boundaries knob ``--cdb``:
+concentration-of-decision-boundaries knob ``--switch-cdb`` (the same flag as
+the trainer's and ``uv run eval``'s):
 
 * ``random`` — sampled log-uniformly per problem via ``sample_switch_points``
-  (``--cdb`` warps *where in log-FE space* they land: >1 earlier, <1 later);
+  (``--switch-cdb`` warps *where in log-FE space* they land: >1 earlier, <1
+  later). Default: the value stored in the checkpoint (1.0 if it has none);
 * ``cdb``    — deterministic exponentially-spaced checkpoints via
-  ``get_checkpoints`` (``--cdb`` is the growth ratio: 1.0 = uniform spacing,
-  >1 = shorter early segments).
+  ``get_checkpoints`` (``--switch-cdb`` is the growth ratio: 1.0 = uniform
+  spacing, >1 = shorter early segments). Default: 1.0.
 """
 
 from __future__ import annotations
@@ -91,7 +93,7 @@ def summarize(rows, args):
     mean_rank = {m: rank_sums[m] / n for m in methods}
 
     print(
-        f"\n=== {a} <-> {b}  |  switch-mode={args.switch_mode}  cdb={args.cdb}  "
+        f"\n=== {a} <-> {b}  |  switch-mode={args.switch_mode}  switch-cdb={args.switch_cdb}  "
         f"n_switches={args.n_switches}  fe={args.fe_multiplier}/dim  "
         f"repeats={args.repeats}  |  {n} runs ==="
     )
@@ -139,9 +141,7 @@ def summarize(rows, args):
 
 
 def parse_args():
-    p = make_parser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    p = make_parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("algo_a", choices=ALGO_CHOICES)
     p.add_argument("algo_b", choices=ALGO_CHOICES)
     p.add_argument(
@@ -150,28 +150,57 @@ def parse_args():
         help="translator checkpoint (default: models/<A>_<B>_ppo.pt or "
         "models/<A>_<B>_grpo.pt, whichever exists)",
     )
-    p.add_argument("-d", "--dims", type=int, nargs="+", default=None,
-                   help=f"BBOB dimensions (available: {ALL_DIMS}; default: the "
-                        "checkpoint's, else 2 3 5)")
-    p.add_argument("--instances", type=int, nargs="+", default=None,
-                   help=f"BBOB instance ids (default: all {len(INSTANCE_IDS)} of them)")
-    p.add_argument("--functions", type=int, nargs="+", default=None,
-                   help="BBOB function ids 1-24 (default: the whole suite)")
+    p.add_argument(
+        "-d",
+        "--dims",
+        type=int,
+        nargs="+",
+        default=None,
+        help=f"BBOB dimensions (available: {ALL_DIMS}; default: the checkpoint's, else 2 3 5)",
+    )
+    p.add_argument(
+        "--instances",
+        type=int,
+        nargs="+",
+        default=None,
+        help=f"BBOB instance ids (default: all {len(INSTANCE_IDS)} of them)",
+    )
+    p.add_argument(
+        "--functions",
+        type=int,
+        nargs="+",
+        default=None,
+        help="BBOB function ids 1-24 (default: the whole suite)",
+    )
     # Problems the checkpoint was trained on (its stored lopo/loio split) are
     # always excluded; with neither --functions nor --instances given, the
     # checkpoint's held-out test set is used as-is.
     p.add_argument("--fe-multiplier", type=int, default=2000, help="FE budget = this * dim")
     p.add_argument("--n-switches", type=int, default=6, help="number of hand-offs per run")
-    p.add_argument("--cdb", type=float, default=1.0,
-                   help="concentration of switch points (see module docstring)")
-    p.add_argument("--switch-mode", choices=["random", "cdb"], default="random",
-                   help="'random' samples switch points log-uniformly per run; "
-                        "'cdb' places them deterministically via get_checkpoints")
+    p.add_argument(
+        "--switch-cdb",
+        type=float,
+        default=None,
+        help="concentration of switch points (see module docstring). "
+        "Default: the checkpoint's training value in 'random' "
+        "mode (1.0 if it has none), 1.0 in 'cdb' mode",
+    )
+    p.add_argument(
+        "--switch-mode",
+        choices=["random", "cdb"],
+        default="random",
+        help="'random' samples switch points log-uniformly per run; "
+        "'cdb' places them deterministically via get_checkpoints",
+    )
     p.add_argument("--n-individuals", type=int, default=None, help="shared population size")
     p.add_argument("--n-individuals-a", type=int, default=None, help="override for algo_a")
     p.add_argument("--n-individuals-b", type=int, default=None, help="override for algo_b")
-    p.add_argument("--repeats", type=int, default=1,
-                   help="random schedules evaluated per problem (averaged into the stats)")
+    p.add_argument(
+        "--repeats",
+        type=int,
+        default=1,
+        help="random schedules evaluated per problem (averaged into the stats)",
+    )
     p.add_argument("--max-problems", type=int, default=None, help="cap the (shuffled) problem set")
     p.add_argument("--seed", type=int, default=123)
     p.add_argument("--device", default="cpu")
@@ -198,6 +227,9 @@ def main():
         instances = args.instances if args.instances else INSTANCE_IDS
         ids = build_problem_ids(funcs, args.dims or [2, 3, 5], instances)
     ids = exclude_train_ids(ids, ckpt_split)
+    if args.switch_cdb is None:
+        stored = (ckpt_split or {}).get("switch_cdb") if args.switch_mode == "random" else None
+        args.switch_cdb = float(stored or 1.0)
     rng = np.random.default_rng(args.seed)
     rng.shuffle(ids)
     if args.max_problems is not None:
@@ -217,7 +249,7 @@ def main():
                 fe_multiplier=args.fe_multiplier,
                 n_switches=args.n_switches,
                 switch_mode=args.switch_mode,
-                cdb=args.cdb,
+                cdb=args.switch_cdb,
                 repeats=args.repeats,
                 seed=args.seed,
                 problem_idx=idx,

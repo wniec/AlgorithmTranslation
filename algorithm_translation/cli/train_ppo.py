@@ -80,18 +80,8 @@ def parse_args(argv: list[str] | None = None, prog: str | None = None):
         "own envs/optimizers; the counterfactual optimizer runs in env.step are "
         "the bottleneck, so this scales collection roughly linearly on CPU.",
     )
-    p.add_argument(
-        "--buffer-capacity",
-        type=int,
-        default=8192,
-        help="sliding-window rollout-buffer size; transitions are reused across "
-        "~buffer_capacity/rollout_steps updates (default 8192 ~ 8 updates). Set "
-        "equal to --rollout-steps for textbook single-use on-policy PPO.",
-    )
     p.add_argument("--ppo-epochs", type=int, default=4)
     p.add_argument("--minibatch-size", type=int, default=256)
-    p.add_argument("--gamma", type=float, default=0.8)
-    p.add_argument("--gae-lambda", type=float, default=0.5)
     p.add_argument("--clip", type=float, default=0.25)
     p.add_argument("--ent-coef", type=float, default=0.0)
     p.add_argument("--vf-coef", type=float, default=0.5)
@@ -104,29 +94,10 @@ def parse_args(argv: list[str] | None = None, prog: str | None = None):
         "window such as 0.2 throttles the critic; larger values are looser.",
     )
     p.add_argument(
-        "--scale-feature",
-        dest="scale_feature",
-        action="store_true",
-        help="add a problem-scale channel (log10 of the initial optimum gap) to "
-        "the critic context, so it can tell different-magnitude problems apart "
-        "(raises the achievable explained variance).",
-    )
-    p.add_argument(
-        "--use-ela",
-        dest="use_ela",
-        action="store_true",
-        help="append 22 Exploratory Landscape Analysis features (pflacco), "
-        "computed from the points evaluated up to each switch (capped at 500), "
-        "to the critic context. Landscape descriptors correlate with the "
-        "fractional improvement a problem allows — the between-problem signal "
-        "that caps explained variance. Critic-side only; adds a pflacco call "
-        "(~0.4s) per acted step, so prefer running with --n-workers.",
-    )
-    p.add_argument(
         "--no-norm-reward",
         dest="norm_reward",
         action="store_false",
-        help="disable reward normalization (running std of the discounted return)",
+        help="disable reward normalization (running std of the return)",
     )
     p.add_argument(
         "--no-norm-obs",
@@ -169,11 +140,8 @@ def main(argv: list[str] | None = None, prog: str | None = None):
     cfg = PPOConfig(
         updates=args.updates,
         rollout_steps=args.rollout_steps,
-        buffer_capacity=args.buffer_capacity,
         ppo_epochs=args.ppo_epochs,
         minibatch_size=args.minibatch_size,
-        gamma=args.gamma,
-        gae_lambda=args.gae_lambda,
         clip=args.clip,
         ent_coef=args.ent_coef,
         vf_coef=args.vf_coef,

@@ -24,9 +24,7 @@ def _cfg(problem_id="bbob_f001_i01_d05"):
 def _augment(opt, dim):
     native = dict(opt.get_data())
     native["sigma"] = None
-    native["best_x"] = (
-        opt.best_so_far_x if opt.best_so_far_x is not None else np.zeros(dim)
-    )
+    native["best_x"] = opt.best_so_far_x if opt.best_so_far_x is not None else np.zeros(dim)
     native["best_y"] = opt.best_so_far_y
     return native
 
@@ -127,9 +125,7 @@ def test_archive_canonical_capacity_and_roundtrip():
     assert st.specific["archive"].shape == (round(ARATE * 12), 5)  # padded to capacity
     back = from_canonical(st)
     st2 = to_canonical("MADDE", {**native, **back})
-    assert np.allclose(
-        st.specific["archive"].numpy(), st2.specific["archive"].numpy(), atol=1e-5
-    )
+    assert np.allclose(st.specific["archive"].numpy(), st2.specific["archive"].numpy(), atol=1e-5)
 
 
 def _rand_state(algo, B=2, N=10, D=4):

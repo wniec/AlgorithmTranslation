@@ -28,9 +28,7 @@ def _cfg(problem_id="bbob_f001_i01_d05"):
 def _augment(opt, dim):
     native = {k: v for k, v in opt.get_data().items() if v is not None}
     native["sigma"] = getattr(opt, "sigma", None)
-    native["best_x"] = (
-        opt.best_so_far_x if opt.best_so_far_x is not None else np.zeros(dim)
-    )
+    native["best_x"] = opt.best_so_far_x if opt.best_so_far_x is not None else np.zeros(dim)
     native["best_y"] = opt.best_so_far_y
     return native
 
@@ -127,9 +125,9 @@ def test_bobyqa_canonical_shapes_and_roundtrip():
     back = from_canonical(st)
     st2 = to_canonical("BOBYQA", {**native, **back})
     for name in get_spec("BOBYQA").field_names:
-        assert np.allclose(
-            st.specific[name].numpy(), st2.specific[name].numpy(), atol=1e-5
-        ), f"{name} not preserved"
+        assert np.allclose(st.specific[name].numpy(), st2.specific[name].numpy(), atol=1e-5), (
+            f"{name} not preserved"
+        )
 
 
 def _rand_state(algo, B=2, N=10, D=4):

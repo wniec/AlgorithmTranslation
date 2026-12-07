@@ -30,9 +30,7 @@ class CMAES(ES):
 
         self.c_s = (self._mu_eff + 2.0) / (n + self._mu_eff + 5.0)
         self.d_sigma = (
-            1.0
-            + 2.0 * max(0.0, np.sqrt((self._mu_eff - 1.0) / (n + 1.0)) - 1.0)
-            + self.c_s
+            1.0 + 2.0 * max(0.0, np.sqrt((self._mu_eff - 1.0) / (n + 1.0)) - 1.0) + self.c_s
         )
         self._chi_n = np.sqrt(n) * (1.0 - 1.0 / (4.0 * n) + 1.0 / (21.0 * n**2))
 
@@ -40,9 +38,7 @@ class CMAES(ES):
         self.c_1 = 2.0 / ((n + 1.3) ** 2 + self._mu_eff)
         self.c_w = min(
             1.0 - self.c_1,
-            2.0
-            * (self._mu_eff - 2.0 + 1.0 / self._mu_eff)
-            / ((n + 2.0) ** 2 + self._mu_eff),
+            2.0 * (self._mu_eff - 2.0 + 1.0 / self._mu_eff) / ((n + 2.0) ** 2 + self._mu_eff),
         )
         # True when set_data supplied an evolution path p_s (see iterate's h_s).
         self._p_s_warm = False
@@ -83,9 +79,7 @@ class CMAES(ES):
             for i in range(lam):
                 if self._check_terminations():
                     return mean, x, p_c, p_s, cm, e_ve, e_va, d, y
-                x[i] = mean + self.sigma * e_ve @ (
-                    d * self.rng_optimization.standard_normal(n)
-                )
+                x[i] = mean + self.sigma * e_ve @ (d * self.rng_optimization.standard_normal(n))
                 x[i] = np.clip(x[i], self.lower_boundary, self.upper_boundary)
                 y[i] = self._evaluate_fitness(x[i])
         return mean, x, p_c, p_s, cm, e_ve, e_va, d, y
@@ -110,9 +104,9 @@ class CMAES(ES):
 
         # Conjugate evolution path: C^{-1/2} (m' - m) / sigma = B @ z_w (the
         # sampled step is B D z, so the D factor must NOT appear here).
-        p_s = (1.0 - self.c_s) * p_s + np.sqrt(
-            self.c_s * (2.0 - self.c_s) * self._mu_eff
-        ) * (e_ve @ (self._w @ z_best))
+        p_s = (1.0 - self.c_s) * p_s + np.sqrt(self.c_s * (2.0 - self.c_s) * self._mu_eff) * (
+            e_ve @ (self._w @ z_best)
+        )
         # The sqrt(1 - (1-c_s)^(2(g+1))) factor corrects ||p_s|| for a path that
         # started at zero. A warm-started p_s did not, and _n_generations
         # restarts at 0 after a hand-off, so the correction would inflate the
@@ -121,13 +115,11 @@ class CMAES(ES):
         if self._p_s_warm:
             ps_corr = 1.0
         else:
-            ps_corr = np.sqrt(
-                1.0 - (1.0 - self.c_s) ** (2.0 * (self._n_generations + 1))
-            )
+            ps_corr = np.sqrt(1.0 - (1.0 - self.c_s) ** (2.0 * (self._n_generations + 1)))
         h_s = np.linalg.norm(p_s) / ps_corr < (1.4 + 2.0 / (n + 1.0)) * self._chi_n
-        p_c = (1.0 - self.c_c) * p_c + h_s * np.sqrt(
-            self.c_c * (2.0 - self.c_c) * self._mu_eff
-        ) * (mean - old_mean) / self.sigma
+        p_c = (1.0 - self.c_c) * p_c + h_s * np.sqrt(self.c_c * (2.0 - self.c_c) * self._mu_eff) * (
+            mean - old_mean
+        ) / self.sigma
 
         delta_h = (1.0 - h_s) * self.c_c * (2.0 - self.c_c)
         cm = (
@@ -135,15 +127,12 @@ class CMAES(ES):
             + self.c_1 * (np.outer(p_c, p_c) + delta_h * cm)
             + self.c_w
             * sum(
-                self._w[i] * np.outer(x_best[i] - old_mean, x_best[i] - old_mean)
-                for i in range(mu)
+                self._w[i] * np.outer(x_best[i] - old_mean, x_best[i] - old_mean) for i in range(mu)
             )
             / self.sigma**2
         )
 
-        self.sigma *= np.exp(
-            self.c_s / self.d_sigma * (np.linalg.norm(p_s) / self._chi_n - 1.0)
-        )
+        self.sigma *= np.exp(self.c_s / self.d_sigma * (np.linalg.norm(p_s) / self._chi_n - 1.0))
         self.sigma = np.clip(self.sigma, 1e-10, 1e10)
 
         cm = (cm + cm.T) / 2.0
@@ -199,9 +188,7 @@ class CMAES(ES):
         def _valid(key, val):
             return val is not None and np.asarray(val).shape == _shapes[key]
 
-        self._warm_start = {
-            k: kwargs.get(k) if _valid(k, kwargs.get(k)) else None for k in _shapes
-        }
+        self._warm_start = {k: kwargs.get(k) if _valid(k, kwargs.get(k)) else None for k in _shapes}
         self._p_s_warm = self._warm_start["p_s"] is not None
         # Normalise x/y to exactly n_individuals rows so iterate() z-indexing is safe.
         # Too few points -> start fresh; too many -> keep best n_individuals.

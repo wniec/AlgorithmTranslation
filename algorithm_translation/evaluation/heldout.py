@@ -193,13 +193,9 @@ def evaluate_problem(
         "problem_id": problem_id,
         "optimum": opt_val if opt_val is not None else float("nan"),
         "best_after_warmup": best_after_warmup,
-        **{
-            f"best_{k}": float(r.get("best_so_far_y", float("inf")))
-            for k, r in results.items()
-        },
+        **{f"best_{k}": float(r.get("best_so_far_y", float("inf"))) for k, r in results.items()},
         **{f"aocc_{k}": scorer.term(r) for k, r in results.items()},
-        "reward_coldtarget": scorer.term(translated_res)
-        - scorer.baseline("coldtarget", seg_seed),
+        "reward_coldtarget": scorer.term(translated_res) - scorer.baseline("coldtarget", seg_seed),
         # A policy collapsed to (or stuck at) the all-zero action shows here.
         "action_rms": float(np.sqrt(np.mean(action**2))) if action.size else 0.0,
         "action_max_abs": float(np.abs(action).max()) if action.size else 0.0,

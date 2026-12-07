@@ -25,7 +25,6 @@ def test_package_reexports_intact():
     for n in (
         "PPOConfig",
         "PPOLog",
-        "RolloutBuffer",
         "Transition",
         "train_ppo",
         "collect_rollout",

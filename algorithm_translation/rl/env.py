@@ -9,7 +9,7 @@ warm start to the end of the budget. Each episode is a single step.
 * **observation** — the source optimizer's augmented native state, the
   source/target algorithm names, the target's population size, and a small
   progress context for the critic (fraction of budget used, normalized
-  best-so-far, optionally a problem-scale channel and ELA features).
+  best-so-far).
 * **action** — the target's full native warm-start dict (shared population +
   decoded specific fields), assembled by the policy.
 * **reward** — the translated run's score minus the baseline(s) chosen by
@@ -36,7 +36,6 @@ from algorithm_translation.runs import handoff_size, make_optimizer, problem_cfg
 from algorithm_translation.seeding import Stream, derive_seed
 from algorithm_translation.state.canonical import augment_native, has_full_state
 from algorithm_translation.suite import problem_dim
-from algorithm_translation.suite.ela import ELA_DIM, MAX_HISTORY_SAMPLE, compute_ela_features
 
 __all__ = ["TranslationEnv", "sample_episode_start"]
 
@@ -59,9 +58,7 @@ def sample_episode_start(problem, max_fe: int, pop: int, rng, switch_cdb: float 
     # generations, else it would reach the switch with an empty state.
     fe_min = min(n_probe + 2 * pop, max(max_fe - pop, n_probe + pop))
     # Two boundaries: [switch point, max_fe]; only the first is random.
-    switch_fe = int(
-        sample_switch_points(2, max_fe, pop, rng, fe_min=fe_min, cdb=switch_cdb)[0]
-    )
+    switch_fe = int(sample_switch_points(2, max_fe, pop, rng, fe_min=fe_min, cdb=switch_cdb)[0])
     lb, ub = problem.lower_bounds, problem.upper_bounds
     x_probe = rng.uniform(lb, ub, size=(n_probe, dim))
     y_probe = np.array([problem(x) for x in x_probe], dtype=float)
@@ -84,8 +81,6 @@ class TranslationEnv(gym.Env):
         n_individuals_b: int | None = None,
         reward_mode: str | Sequence[str] = "relative",
         switch_cdb: float = 1.0,
-        scale_feature: bool = False,
-        use_ela: bool = False,
         reward_seeds: int = 1,
         reward_measure: str = "aocc",
         aocc_decades: float = 4.0,
@@ -94,11 +89,6 @@ class TranslationEnv(gym.Env):
         """
         reward_mode: one mode, an alias or a list of modes to sum (see
             ``rl.scoring``).
-        scale_feature: add log10 of the initial optimum gap to the critic
-            context, so the critic can tell problems of different magnitude
-            apart (the rest of the context is scale-invariant).
-        use_ela: append Exploratory Landscape Analysis features of the points
-            evaluated before the switch to the critic context.
         reward_seeds: post-switch seeds the reward is averaged over (paired with
             the baselines per seed); K costs ~K x the target runs for ~1/K of
             the reward variance.
@@ -128,9 +118,8 @@ class TranslationEnv(gym.Env):
         self.n_a = n_individuals_a if n_individuals_a is not None else n_individuals
         self.n_b = n_individuals_b if n_individuals_b is not None else n_individuals
         self.switch_cdb = switch_cdb
-        self.scale_feature = scale_feature
-        self.use_ela = use_ela
-        self.context_dim = 2 + int(scale_feature) + (ELA_DIM if use_ela else 0)
+        # Critic side-input: fraction of budget used, normalized best-so-far.
+        self.context_dim = 2
         self.reward_seeds = int(reward_seeds)
         self.reward_measure = reward_measure
         self.aocc_decades = float(aocc_decades)
@@ -138,11 +127,7 @@ class TranslationEnv(gym.Env):
         self.dim = problem_dim(problem_ids[0])
 
         self.observation_space = spaces.Dict(
-            {
-                "context": spaces.Box(
-                    -np.inf, np.inf, shape=(self.context_dim,), dtype=np.float32
-                )
-            }
+            {"context": spaces.Box(-np.inf, np.inf, shape=(self.context_dim,), dtype=np.float32)}
         )
         self.action_space = spaces.Box(-np.inf, np.inf, shape=(1,), dtype=np.float32)
 
@@ -180,8 +165,6 @@ class TranslationEnv(gym.Env):
         self._src_native = None
         self._src_algo = None
         self._tgt_algo = None
-        self._hist_x = None  # evaluated points this episode (for ELA)
-        self._hist_y = None
 
     def _n_for(self, algo: str) -> int | None:
         return self.n_a if algo == self.algo_a else self.n_b
@@ -199,40 +182,10 @@ class TranslationEnv(gym.Env):
     # observation                                                         #
     # ------------------------------------------------------------------ #
 
-    def _accumulate_history(self, result: dict) -> None:
-        """Append a run's evaluated points to the episode history (for ELA).
-
-        Only the acted trajectory feeds the history; counterfactual runs are
-        hypothetical. Keeps the most recent ``MAX_HISTORY_SAMPLE`` points."""
-        if not self.use_ela:
-            return
-        xh = result.get("x_history")
-        yh = result.get("y_history")
-        if xh is None or yh is None or len(xh) == 0:
-            return
-        xh = np.asarray(xh, dtype=float)
-        yh = np.asarray(yh, dtype=float)
-        if self._hist_x is None:
-            self._hist_x, self._hist_y = xh, yh
-        else:
-            self._hist_x = np.concatenate([self._hist_x, xh])[-MAX_HISTORY_SAMPLE:]
-            self._hist_y = np.concatenate([self._hist_y, yh])[-MAX_HISTORY_SAMPLE:]
-
-    def _ela(self) -> np.ndarray:
-        if self.use_ela and self._hist_x is not None:
-            return compute_ela_features(self._hist_x, self._hist_y)
-        return np.zeros(ELA_DIM, dtype=np.float32)
-
-    def _observation(self, include_ela: bool = True) -> dict:
+    def _observation(self) -> dict:
         frac = self._n_fe / max(self._max_fe, 1)
         best = self._best_y if np.isfinite(self._best_y) else 0.0
         ctx = [frac, np.tanh(best / max(self._range, 1e-9))]
-        if self.scale_feature:
-            ctx.append(float(np.log10(max(self._range, 1e-12))))
-        if self.use_ela:
-            # The terminal observation is never read: skip the pflacco call.
-            ela = self._ela() if include_ela else np.zeros(ELA_DIM, dtype=np.float32)
-            ctx.extend(float(v) for v in ela)
         return {
             "native": self._src_native,
             "source_algo": self._src_algo,
@@ -260,8 +213,7 @@ class TranslationEnv(gym.Env):
 
         rng = np.random.default_rng(derive_seed(self._seed, episode, Stream.EPISODE))
         self._segment_seeds = [
-            derive_seed(self._seed, episode, Stream.SEGMENT, j)
-            for j in range(self.reward_seeds)
+            derive_seed(self._seed, episode, Stream.SEGMENT, j) for j in range(self.reward_seeds)
         ]
 
         # The switch is always algo_a -> algo_b (deterministic start).
@@ -274,8 +226,6 @@ class TranslationEnv(gym.Env):
         self._best_y = float(y_probe[i_best])
         self._best_x = x_probe[i_best]
         self._n_fe = len(y_probe)
-        if self.use_ela:
-            self._hist_x, self._hist_y = x_probe, y_probe
 
         # Warm up the first algorithm (cold, knowing the probe's best) to build
         # a genuine source state at the switch.
@@ -293,7 +243,6 @@ class TranslationEnv(gym.Env):
         result = warmup.optimize()
         self._update_best(result)
         self._n_fe = result.get("n_function_evaluations", self._n_fe)
-        self._accumulate_history(result)
 
         # Reward scale: the remaining gap to the optimum at the switch (or, on
         # suites without a known optimum, the probe's spread).
@@ -346,7 +295,7 @@ class TranslationEnv(gym.Env):
         info = {"best_y": self._best_y, "n_fe": self._n_fe, "reward": scored.reward}
         if len(scored.components) > 1:
             info["reward_parts"] = scored.components
-        obs = self._observation(include_ela=False)
+        obs = self._observation()
         return obs, scored.reward, True, False, info
 
     def evaluate_action(self, action_native: dict) -> tuple[float, dict]:
@@ -395,8 +344,6 @@ class TranslationEnv(gym.Env):
             "n_individuals_b": self.n_b,
             "reward_mode": self.reward_mode,
             "switch_cdb": self.switch_cdb,
-            "scale_feature": self.scale_feature,
-            "use_ela": self.use_ela,
             "reward_seeds": self.reward_seeds,
             "reward_measure": self.reward_measure,
             "aocc_decades": self.aocc_decades,

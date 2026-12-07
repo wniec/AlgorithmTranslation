@@ -67,8 +67,10 @@ def test_same_points_give_the_same_model_from_any_source():
             "radius": torch.ones(B, dtype=X.dtype),
         },
     }
-    outs = [bobyqa_specific(st, _ctx(st)) for st in
-            (_state(a, X, F, spec) for a, spec in sources.items())]
+    outs = [
+        bobyqa_specific(st, _ctx(st))
+        for st in (_state(a, X, F, spec) for a, spec in sources.items())
+    ]
     for other in outs[1:]:
         for k in outs[0]:
             assert torch.equal(outs[0][k], other[k]), k
@@ -135,8 +137,11 @@ def _bobyqa_after_setup(X, F, out):
     bounds = {"lower_boundary": -5.0 * np.ones(D), "upper_boundary": 5.0 * np.ones(D)}
     opt = BOBYQA({"ndim_problem": D, **bounds}, {"max_function_evaluations": 100, "seed_rng": 0})
     opt.set_data(
-        x=X.numpy(), y=F.numpy(), grad=out["grad"].numpy(),
-        hessian=out["hessian"].numpy(), radius=float(out["radius"]),
+        x=X.numpy(),
+        y=F.numpy(),
+        grad=out["grad"].numpy(),
+        hessian=out["hessian"].numpy(),
+        radius=float(out["radius"]),
     )
     opt._setup()
     return opt._g, opt._H
@@ -243,8 +248,9 @@ def test_bobyqa_is_decoded_on_the_population_it_receives():
     D, N_src, N_tgt = 10, 200, 21
     X, g = _points(B=1, N=N_src, D=D)
     F = (torch.logspace(0, 3, D, dtype=X.dtype) * X**2).sum(-1) + torch.sin(3 * X).sum(-1)
-    src = CanonicalState("MADDE", X[0], F[0], X[0, F[0].argmin()], F[0].min(),
-                         {"archive": X[0, :5].clone()})
+    src = CanonicalState(
+        "MADDE", X[0], F[0], X[0, F[0].argmin()], F[0].min(), {"archive": X[0, :5].clone()}
+    )
     ac = ActorCritic("MADDE", "BOBYQA").double()
     batch = collate([src])
     ctx = NormContext.from_shared(batch.positions, batch.values)

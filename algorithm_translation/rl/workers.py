@@ -38,9 +38,7 @@ def use_file_system_sharing() -> None:
 def worker_env_specs(specs: list[dict], worker_id: int) -> list[dict]:
     """Env specs re-seeded for one worker, so workers walk different problem
     orders, switch points and seeds."""
-    return [
-        {**s, "seed": derive_seed(int(s["seed"]), worker_id, Stream.WORKER)} for s in specs
-    ]
+    return [{**s, "seed": derive_seed(int(s["seed"]), worker_id, Stream.WORKER)} for s in specs]
 
 
 def _init_worker(ac, specs, base_seed: int, cfg, counter) -> None:

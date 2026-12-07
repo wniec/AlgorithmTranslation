@@ -81,4 +81,3 @@ class TranslatorPair(nn.Module):
 
     def other(self, algo: str) -> str:
         return self.algo_b if algo == self.algo_a else self.algo_a
-

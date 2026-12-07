@@ -24,10 +24,10 @@ from algorithm_translation.rl.grpo.update import update
 from algorithm_translation.rl.policy import ActorCritic
 
 
-def groups_to_samples(groups: list[Group], scale_by_std: bool) -> list[Sample]:
+def groups_to_samples(groups: list[Group]) -> list[Sample]:
     samples: list[Sample] = []
     for g in groups:
-        adv = group_advantages(g.rewards, scale_by_std)
+        adv = group_advantages(g.rewards)
         samples.extend(
             Sample(step=st, reward=r, adv=float(a))
             for st, r, a in zip(g.steps, g.rewards, adv, strict=True)
@@ -83,7 +83,7 @@ def train_grpo(ac: ActorCritic, envs, cfg: GRPOConfig, log_fn=None, on_update=No
                 groups = collect_groups_parallel(executor, ac, cfg)
             else:
                 groups = collect_groups(ac, envs, cfg, ep_rng, cfg.groups_per_update, cfg.device)
-            samples = groups_to_samples(groups, cfg.scale_adv_by_std)
+            samples = groups_to_samples(groups)
             m = update(ac, opt, samples, cfg, update_idx=u)
             m.update(rollout_metrics(groups))
             m["update"] = u

@@ -69,10 +69,7 @@ class IPSO(SubOptimizer):
             if y[i] < p_y[i]:
                 p_x[i], p_y[i] = np.copy(x[i]), y[i]
 
-        if (
-            self.n_individuals < self.max_n_individuals
-            and not self._check_terminations()
-        ):
+        if self.n_individuals < self.max_n_individuals and not self._check_terminations():
             xx = self.rng_optimization.uniform(self.lower_boundary, self.upper_boundary)
             model = p_x[np.argmin(p_y)]
             xx += self.rng_optimization.uniform(size=self.ndim_problem) * (model - xx)
@@ -117,17 +114,9 @@ class IPSO(SubOptimizer):
                 else np.zeros((1, self.ndim_problem))
             )
             p_x_kwarg = kwargs.get("p_x")
-            p_x1 = (
-                p_x_kwarg[best_idx : best_idx + 1]
-                if p_x_kwarg is not None
-                else np.copy(x1)
-            )
+            p_x1 = p_x_kwarg[best_idx : best_idx + 1] if p_x_kwarg is not None else np.copy(x1)
             p_y_kwarg = kwargs.get("p_y")
-            p_y1 = (
-                p_y_kwarg[best_idx : best_idx + 1]
-                if p_y_kwarg is not None
-                else np.copy(y1)
-            )
+            p_y1 = p_y_kwarg[best_idx : best_idx + 1] if p_y_kwarg is not None else np.copy(y1)
             self._warm_start = {"v": v1, "x": x1, "y": y1, "p_x": p_x1, "p_y": p_y1}
         else:
             self._warm_start = {}

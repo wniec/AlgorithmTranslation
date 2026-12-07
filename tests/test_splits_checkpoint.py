@@ -76,10 +76,26 @@ def test_eval_drops_training_problems():
     p = argparse.ArgumentParser()
     add_scenario_args(p, for_eval=True)
     # Ask for a loio set whose test instances overlap the checkpoint's train set.
-    args = p.parse_args(["--scenario", "loio", "-d", "2", "--instances", "9",
-                         "--test-instances", "1", "2", "--functions", "1"])
-    ckpt_split = {"scenario": "loio", "train_ids": ["bbob_f001_i01_d02"],
-                  "test_ids": ["bbob_f001_i02_d02"]}
+    args = p.parse_args(
+        [
+            "--scenario",
+            "loio",
+            "-d",
+            "2",
+            "--instances",
+            "9",
+            "--test-instances",
+            "1",
+            "2",
+            "--functions",
+            "1",
+        ]
+    )
+    ckpt_split = {
+        "scenario": "loio",
+        "train_ids": ["bbob_f001_i01_d02"],
+        "test_ids": ["bbob_f001_i02_d02"],
+    }
     assert resolve_test_ids(args, ckpt_split) == ["bbob_f001_i02_d02"]
 
 
@@ -88,13 +104,44 @@ def test_ppo_autosaves_and_evaluates_heldout(tmp_path):
 
     out = tmp_path / "m.pt"
     argv = [
-        "--ppo", "PSO", "CMAES", "-d", "2", "--scenario", "lopo",
-        "--functions", "1", "2", "4", "6", "--instances", "1",
-        "--fe-multiplier", "200", "--n-individuals", "12",
-        "--updates", "2", "--rollout-steps", "16", "--minibatch-size", "8",
-        "--ppo-epochs", "1", "--hidden", "16", "--n-layers", "1",
-        "--save-every", "1", "--eval-max-problems", "1", "--device", "cpu",
-        "--out", str(out),
+        "--ppo",
+        "PSO",
+        "CMAES",
+        "-d",
+        "2",
+        "--scenario",
+        "lopo",
+        "--functions",
+        "1",
+        "2",
+        "4",
+        "6",
+        "--instances",
+        "1",
+        "--fe-multiplier",
+        "200",
+        "--n-individuals",
+        "12",
+        "--updates",
+        "2",
+        "--rollout-steps",
+        "16",
+        "--minibatch-size",
+        "8",
+        "--ppo-epochs",
+        "1",
+        "--hidden",
+        "16",
+        "--n-layers",
+        "1",
+        "--save-every",
+        "1",
+        "--eval-max-problems",
+        "1",
+        "--device",
+        "cpu",
+        "--out",
+        str(out),
     ]
     train.main(argv)
 

@@ -109,15 +109,18 @@ def test_fraction_is_per_dimension_via_the_cli():
 def test_env_scores_a_handoff_on_a_warped_problem():
     pid = rubber_id("bbob_f015_i01_d05", 1)
     env = TranslationEnv(
-        "MADDE", "CMAES", [pid], IOHSuite(), fe_multiplier=300,
-        reward_mode="absolute", seed=0,
+        "MADDE",
+        "CMAES",
+        [pid],
+        IOHSuite(),
+        fe_multiplier=300,
+        reward_mode="absolute",
+        seed=0,
     )
     for _ in range(50):
         obs, _ = env.reset()
         if env.source_has_full_state():
             break
     assert env.source_has_full_state()
-    reward, _ = env.evaluate_action(
-        prior_native("MADDE", obs["native"], "CMAES", obs["target_n"])
-    )
+    reward, _ = env.evaluate_action(prior_native("MADDE", obs["native"], "CMAES", obs["target_n"]))
     assert np.isfinite(reward) and 0.0 <= reward <= 1.0  # absolute AOCC

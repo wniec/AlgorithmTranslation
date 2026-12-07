@@ -39,8 +39,7 @@ from algorithm_translation.state.canonical import (
 )
 
 PROGRESS_DIM = 2
-# Default size of the critic's side-input: the 2 progress scalars. The env
-# widens it with --scale-feature / --use-ela (ActorCritic takes ``context_dim``).
+# Size of the critic's side-input: the 2 progress scalars (``env.context_dim``).
 # Only the critic sees these; the actor/translator stays a function of the
 # optimizer state alone.
 CONTEXT_DIM = PROGRESS_DIM
@@ -205,9 +204,7 @@ class ActorCritic(nn.Module):
         return to_canonical(obs["source_algo"], obs["native"], device=device)
 
     @torch.no_grad()
-    def act(
-        self, obs: dict, device="cpu", deterministic: bool = False, context=None
-    ) -> Step:
+    def act(self, obs: dict, device="cpu", deterministic: bool = False, context=None) -> Step:
         src = self.obs_to_state(obs, device)
         target = obs["target_algo"]
         batch = collate([src])
@@ -281,9 +278,7 @@ class ActorCritic(nn.Module):
         batch = collate(states)
         ctx = _ctx(batch)
         z = self.translator.encode(batch, ctx)
-        mean = self.translator.decoders[target_algo].action_mean(
-            z, batch.positions, ctx
-        )
+        mean = self.translator.decoders[target_algo].action_mean(z, batch.positions, ctx)
         std = self.action_std(target_algo, z, batch.n)
         dist = Normal(mean, std)
         return dist.log_prob(actions).sum(-1), dist.entropy().sum(-1), std
@@ -336,9 +331,7 @@ class ActorCritic(nn.Module):
     # PPO update                                                          #
     # ------------------------------------------------------------------ #
 
-    def values(
-        self, states: list[CanonicalState], source_algo: str, contexts: Tensor
-    ) -> Tensor:
+    def values(self, states: list[CanonicalState], source_algo: str, contexts: Tensor) -> Tensor:
         """Critic values V(s) for a homogeneous group (same algo, D, N)."""
         batch = collate(states)
         return self._value(source_algo, batch, _ctx(batch), contexts)
@@ -359,9 +352,7 @@ class ActorCritic(nn.Module):
         batch = collate(states)
         ctx = _ctx(batch)
         z = self.translator.encode(batch, ctx)
-        mean = self.translator.decoders[target_algo].action_mean(
-            z, batch.positions, ctx
-        )
+        mean = self.translator.decoders[target_algo].action_mean(z, batch.positions, ctx)
         std = self.action_std(target_algo, z, batch.n)
         dist = Normal(mean, std)
         log_prob = dist.log_prob(actions).sum(-1)

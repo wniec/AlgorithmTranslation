@@ -22,12 +22,7 @@ class CPSO(PSO):
         # CPSO inertia decays from 1.0 to 0.0, indexed per (generation x ndim)
         max_gens = max(
             1,
-            int(
-                np.ceil(
-                    self.max_function_evaluations
-                    / (self.n_individuals * self.ndim_problem)
-                )
-            ),
+            int(np.ceil(self.max_function_evaluations / (self.n_individuals * self.ndim_problem))),
         )
         self._w = 1.0 - (np.arange(max_gens) + 1.0) / max_gens
 
@@ -50,9 +45,7 @@ class CPSO(PSO):
                 v[i, j] = np.clip(v[i, j], self._min_v[j], self._max_v[j])
                 x[i, j] += v[i, j]
                 candidate = (
-                    np.copy(self.best_so_far_x)
-                    if self.best_so_far_x is not None
-                    else np.copy(x[i])
+                    np.copy(self.best_so_far_x) if self.best_so_far_x is not None else np.copy(x[i])
                 )
                 candidate[j] = x[i, j]
                 y[i] = self._evaluate_fitness(candidate)

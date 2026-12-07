@@ -81,12 +81,6 @@ def parse_args():
     )
     p.add_argument("--seed", type=int, default=123)
     p.add_argument("--device", default="cpu")
-    p.add_argument(
-        "--both-directions",
-        action="store_true",
-        help="also evaluate algo_b -> algo_a. OFF by default: the env start is "
-        "deterministic (always algo_a -> algo_b), so the reverse is untrained.",
-    )
     return p.parse_args()
 
 
@@ -102,9 +96,8 @@ def main():
     if switch_cdb is None:
         switch_cdb = float((ckpt_split or {}).get("switch_cdb") or 1.0)
 
+    # Training always switches algo_a -> algo_b, so only that direction is scored.
     directions = [(args.algo_a, args.algo_b)]
-    if args.both_directions:
-        directions.append((args.algo_b, args.algo_a))
     _, rows = evaluate_heldout(
         pair,
         test_ids,

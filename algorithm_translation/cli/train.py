@@ -32,10 +32,12 @@ def _selector() -> argparse.ArgumentParser:
         allow_abbrev=False,  # never mistake a trainer option for --ppo/--grpo
     )
     g = p.add_mutually_exclusive_group()
-    g.add_argument("--ppo", dest="trainer", action="store_const", const="ppo",
-                   help="train with PPO")
-    g.add_argument("--grpo", dest="trainer", action="store_const", const="grpo",
-                   help="train with GRPO")
+    g.add_argument(
+        "--ppo", dest="trainer", action="store_const", const="ppo", help="train with PPO"
+    )
+    g.add_argument(
+        "--grpo", dest="trainer", action="store_const", const="grpo", help="train with GRPO"
+    )
     return p
 
 

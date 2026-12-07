@@ -19,10 +19,22 @@ class _Log:
 def test_checkpoint_scores_held_out_and_held_in(tmp_path):
     args = parse_args(
         [
-            "PSO", "CMAES", "--dims", "2", "--fe-multiplier", "200",
-            "--save-every", "1", "--eval-max-problems", "2",
-            "--eval-train-problems", "2", "--eval-reps", "1",
-            "--mixture-fraction", "0.5",
+            "PSO",
+            "CMAES",
+            "--dims",
+            "2",
+            "--fe-multiplier",
+            "200",
+            "--save-every",
+            "1",
+            "--eval-max-problems",
+            "2",
+            "--eval-train-problems",
+            "2",
+            "--eval-reps",
+            "1",
+            "--mixture-fraction",
+            "0.5",
         ],
         "train",
     )

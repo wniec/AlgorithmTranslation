@@ -23,17 +23,14 @@ from algorithm_translation.suite.rubber_ruler import add_rubber_ruler
 def add_scenario_args(p: argparse.ArgumentParser, *, for_eval: bool = False) -> None:
     """Add the split flags. With ``for_eval`` the scenario/dims default to None
     (meaning: reuse the split stored in the checkpoint)."""
-    p.add_argument(
-        "-d", "--dims", type=int, nargs="+", default=None if for_eval else [2, 3, 5]
-    )
+    p.add_argument("-d", "--dims", type=int, nargs="+", default=None if for_eval else [2, 3, 5])
     p.add_argument(
         "--scenario",
         choices=SCENARIOS,
         default=None if for_eval else "lopo",
         help="lopo = leave-some-problems-out (held-out BBOB functions); "
         "loio = leave-some-instances-out (held-out instances of the same "
-        "functions)."
-        + (" Default: the split stored in the checkpoint." if for_eval else ""),
+        "functions)." + (" Default: the split stored in the checkpoint." if for_eval else ""),
     )
     p.add_argument(
         "--split",
@@ -65,9 +62,7 @@ def add_scenario_args(p: argparse.ArgumentParser, *, for_eval: bool = False) -> 
         help="held-out instances (lopo default: = --instances, i.e. all 15; "
         "loio default: every BBOB instance not in --instances, i.e. 76-80)",
     )
-    p.add_argument(
-        "--split-seed", type=int, default=0, help="seed for --split random"
-    )
+    p.add_argument("--split-seed", type=int, default=0, help="seed for --split random")
     if not for_eval:
         p.add_argument(
             "--mixture-fraction",
@@ -77,9 +72,7 @@ def add_scenario_args(p: argparse.ArgumentParser, *, for_eval: bool = False) -> 
             "mixtures of 2-4 *training* functions (suite/mixtures.py); held-out "
             "functions never get weight. 0.5 adds one mixture per BBOB problem",
         )
-        p.add_argument(
-            "--mixture-seed", type=int, default=0, help="seed for the mixtures"
-        )
+        p.add_argument("--mixture-seed", type=int, default=0, help="seed for the mixtures")
         p.add_argument(
             "--rubber-ruler-fraction",
             type=float,
@@ -115,9 +108,7 @@ def split_from_args(args) -> tuple[list[str], list[str]]:
     # Rubber-ruler copies warp the value scale of BBOB training problems; also
     # training-only, and applied after mixtures so they only ever wrap BBOB.
     rr_fraction = getattr(args, "rubber_ruler_fraction", 0.0)
-    train_ids = add_rubber_ruler(
-        train_ids, rr_fraction, getattr(args, "rubber_ruler_seed", 0)
-    )
+    train_ids = add_rubber_ruler(train_ids, rr_fraction, getattr(args, "rubber_ruler_seed", 0))
     return train_ids, test_ids
 
 

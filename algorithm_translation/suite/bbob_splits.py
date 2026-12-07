@@ -25,8 +25,7 @@ def build_problem_ids(
 ) -> list[str]:
     insts = instances if instances is not None else INSTANCE_IDS
     return [
-        f"bbob_f{f:03d}_i{i:02d}_d{d:02d}"
-        for i, f, d in product(insts, sorted(functions), dims)
+        f"bbob_f{f:03d}_i{i:02d}_d{d:02d}" for i, f, d in product(insts, sorted(functions), dims)
     ]
 
 
@@ -117,13 +116,10 @@ def scenario_split(
     elif scenario == "loio":
         train_inst = list(train_instances or DEFAULT_TRAIN_INSTANCES)
         train_f = test_f = set(functions) if functions else set(ALL_FUNCTIONS)
-        test_inst = list(
-            test_instances or [i for i in INSTANCE_IDS if i not in train_inst]
-        )
+        test_inst = list(test_instances or [i for i in INSTANCE_IDS if i not in train_inst])
         if set(train_inst) & set(test_inst):
             raise ValueError(
-                f"loio: train instances {train_inst} and test instances "
-                f"{test_inst} overlap"
+                f"loio: train instances {train_inst} and test instances {test_inst} overlap"
             )
     else:
         raise ValueError(f"unknown scenario {scenario!r}; expected one of {SCENARIOS}")
@@ -134,6 +130,7 @@ def scenario_split(
     if overlap:
         raise ValueError(f"{scenario}: train/test overlap on {sorted(overlap)[:5]}...")
     if not train_ids or not test_ids:
-        raise ValueError(f"{scenario}: empty train ({len(train_ids)}) or test "
-                         f"({len(test_ids)}) problem set")
+        raise ValueError(
+            f"{scenario}: empty train ({len(train_ids)}) or test ({len(test_ids)}) problem set"
+        )
     return train_ids, test_ids

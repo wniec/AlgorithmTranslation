@@ -83,9 +83,7 @@ def test_coordinate_permutation_equivariance():
         out_perm = pair.translate(s_perm, "CMAES", _ctx(s_perm))
 
     # mean (per-dim) should permute with the coordinate axes.
-    assert torch.allclose(
-        out.specific["mean"][..., perm], out_perm.specific["mean"], atol=1e-4
-    )
+    assert torch.allclose(out.specific["mean"][..., perm], out_perm.specific["mean"], atol=1e-4)
     # covariance should permute rows and columns.
     cov_p = out.specific["sigma_cov"][:, perm][:, :, perm]
     assert torch.allclose(cov_p, out_perm.specific["sigma_cov"], atol=1e-4)

@@ -37,7 +37,5 @@ def get_portfolio(names: list[str]) -> list:
     """
     unknown = [n for n in names if n not in PORTFOLIO]
     if unknown:
-        raise ValueError(
-            f"Unknown optimizer(s): {unknown}. Available: {list(PORTFOLIO)}"
-        )
+        raise ValueError(f"Unknown optimizer(s): {unknown}. Available: {list(PORTFOLIO)}")
     return [PORTFOLIO[n] for n in names]

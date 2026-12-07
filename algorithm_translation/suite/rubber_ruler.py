@@ -7,7 +7,7 @@ Eq. 9. The warp preserves the ordering of points (so the optimum location, and
 the search trajectory of comparison-based optimizers, are unchanged) but bends
 the value scale the policy and critic see. It therefore augments the training
 set along a *value-space* axis: it regularizes the value-based observations
-(``env._observation``: ``tanh(best/range)``, the ``scale_feature`` log-gap) and
+(``env._observation``: ``tanh(best/range)``) and
 the AOCC/value reward against the exact objective scale of BBOB -- the shortcut
 that feature-based models latch onto -- without changing the landscape.
 

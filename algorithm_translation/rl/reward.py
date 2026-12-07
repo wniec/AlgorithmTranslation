@@ -37,9 +37,7 @@ def _log_scale(scaled: float) -> float:
     return float(np.log(scaled + _REWARD_EPS) - np.log(_REWARD_EPS))
 
 
-def log_scaled_improvement(
-    prev_best: float, new_best: float, rng_range: float
-) -> float:
+def log_scaled_improvement(prev_best: float, new_best: float, rng_range: float) -> float:
     """Log-scaled best-so-far improvement over a segment."""
     return _log_scale(scaled_improvement(prev_best, new_best, rng_range))
 
@@ -68,7 +66,7 @@ def segment_aocc(
     y = np.asarray(y_history, dtype=np.float64).ravel()
     g_hi = max(prev_best - optimum, 1e-12)
     g_lo = g_hi * (10.0 ** (-decades))
-    run_best = np.minimum.accumulate(y)[max(int(skip), 0):]
+    run_best = np.minimum.accumulate(y)[max(int(skip), 0) :]
     if run_best.size == 0:
         return None
     best = np.minimum(prev_best, run_best)  # best-so-far curve over the window

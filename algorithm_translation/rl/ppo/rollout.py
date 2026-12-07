@@ -18,7 +18,6 @@ import torch
 from algorithm_translation.rl.env import TranslationEnv
 from algorithm_translation.rl.normalize import (
     RunningMeanStd,
-    discounted_returns,
     normalize_rewards,
     scale_by_ret_std,
 )
@@ -32,19 +31,6 @@ from algorithm_translation.rl.workers import (
 )
 
 __all__ = ["collect_rollout", "collect_rollout_parallel", "make_executor"]
-
-
-def _gae(rewards, values, gamma, lam):
-    T = len(rewards)
-    adv = [0.0] * T
-    last = 0.0
-    for t in reversed(range(T)):
-        next_v = values[t + 1] if t + 1 < T else 0.0  # episodes terminate -> 0
-        delta = rewards[t] + gamma * next_v - values[t]
-        last = delta + gamma * lam * last
-        adv[t] = last
-    returns = [adv[t] + values[t] for t in range(T)]
-    return adv, returns
 
 
 def _collect_episodes(
@@ -117,20 +103,18 @@ def _collect_episodes(
         # The PPO update recomputes advantages as r - V(s) (see
         # update._refresh_targets), which is only exact for one-step episodes.
         if len(ep) != 1:
-            raise RuntimeError(
-                f"PPO expects single-step episodes, got {len(ep)} steps"
-            )
+            raise RuntimeError(f"PPO expects single-step episodes, got {len(ep)} steps")
         ep_returns.append(float(sum(rewards)))  # report the RAW return
         if ret_rms is None:
             train_rewards = rewards
         elif frozen:
-            discounted.extend(discounted_returns(rewards, cfg.gamma))
+            discounted.extend(rewards)  # one-step episode: return == reward
             train_rewards = scale_by_ret_std(rewards, ret_rms)
         else:
-            train_rewards = normalize_rewards(rewards, cfg.gamma, ret_rms)
-        adv, ret = _gae(train_rewards, values, cfg.gamma, cfg.gae_lambda)
-        for tr, a, r in zip(ep, adv, ret, strict=True):
-            tr.adv, tr.ret = a, r
+            train_rewards = normalize_rewards(rewards, ret_rms)
+        # One terminal step: the return is the reward, the advantage r - V(s).
+        for tr, r, v in zip(ep, train_rewards, values, strict=True):
+            tr.adv, tr.ret = r - v, r
         transitions.extend(ep)
     return transitions, ep_returns, switch_rewards, raw_ctxs, discounted
 
@@ -163,7 +147,14 @@ def collect_rollout(
     so each part's mean is logged alongside the per-direction totals.
     """
     transitions, ep_returns, switch_rewards, _, _ = _collect_episodes(
-        ac, envs, cfg, ep_rng, ret_rms, obs_rms, cfg.rollout_steps, cfg.device,
+        ac,
+        envs,
+        cfg,
+        ep_rng,
+        ret_rms,
+        obs_rms,
+        cfg.rollout_steps,
+        cfg.device,
         frozen=False,
     )
     return transitions, ep_returns, switch_rewards
@@ -174,6 +165,7 @@ def collect_rollout(
 # envs and a copy of the policy, collecting a share of the rollout per update.
 # --------------------------------------------------------------------------- #
 
+
 def _worker_collect(payload):
     """Collect ~``n_steps`` transitions with the given policy weights, using
     frozen normalizer snapshots. Runs in a worker process."""
@@ -181,12 +173,19 @@ def _worker_collect(payload):
     ac = load_worker_policy(state_dict)
     with torch.no_grad():
         trs, ep_returns, switch_rewards, raw_ctxs, disc = _collect_episodes(
-            ac, WORKER["envs"], WORKER["cfg"], WORKER["ep_rng"], ret_rms, obs_rms,
-            n_steps, "cpu", frozen=True,
+            ac,
+            WORKER["envs"],
+            WORKER["cfg"],
+            WORKER["ep_rng"],
+            ret_rms,
+            obs_rms,
+            n_steps,
+            "cpu",
+            frozen=True,
         )
     # Plain pickle copies tensor data inline. Returning the objects directly
     # would let torch's ForkingPickler hand each tensor over as its own
-    # shared-memory mapping; the buffer keeps thousands of transitions alive,
+    # shared-memory mapping; a rollout keeps ~1000 transitions alive,
     # so those mappings pile up until vm.max_map_count (65530) is hit and the
     # pool dies with "unable to mmap ... Cannot allocate memory".
     return pickle.dumps(

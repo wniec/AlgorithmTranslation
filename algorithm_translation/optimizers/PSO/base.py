@@ -25,9 +25,7 @@ class PSO(SubOptimizer):
         self._max_v = self.max_ratio_v * (self.upper_boundary - self.lower_boundary)
         self._min_v = -self._max_v
 
-        max_gens = max(
-            1, int(np.ceil(self.max_function_evaluations / self.n_individuals))
-        )
+        max_gens = max(1, int(np.ceil(self.max_function_evaluations / self.n_individuals)))
         self._w = 0.9 - 0.5 * (np.arange(max_gens) + 1.0) / max_gens  # 0.9 -> 0.4
         self._n_generations = 0
         self._shape = (self.n_individuals, self.ndim_problem)

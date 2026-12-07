@@ -4,8 +4,7 @@
 The holistic, post-hoc evaluation the training job does NOT do (`train.slurm`
 only trains and saves; the in-training eval sees ~20 problems). Runs the full
 held-out set (the checkpoint's stored lopo test functions) in the trained
-direction only (env start is deterministic algo_a -> algo_b; `--both-directions`
-to override) and reports:
+direction only (env start is deterministic algo_a -> algo_b) and reports:
 
   OUTCOME   -- AOCC-vs-prior / final win rates and precision per hand-off, per
                BBOB function (heldout_metrics), and a function x dimension
@@ -22,11 +21,16 @@ to override) and reports:
 
 Usage (after copying the checkpoint off the cluster):
 
-    uv run python analysis/behaviour_analysis.py MADDE CMAES \
+    uv run --group analysis python analysis/behaviour_analysis.py MADDE CMAES \
         --model models/MADDE_CMAES_grpo.pt --fe-multiplier 1000
 
-Outputs to --out-dir: rows.csv, summary.md, and behaviour.png / dynamics.png /
-geometry.png (the last only when the target is CMA-ES).
+Outputs to --out-dir: rows.csv, summary.md, g_held.npy (+ g_train.npy), and the
+figures dynamics / geometry (only when the target is CMA-ES) / latent as
+interactive HTML (plotly; plotly.min.js is written once beside them). A PNG of
+each is also written when kaleido can render it (it needs a Chrome install:
+`uv run --group analysis plotly_get_chrome`).
+
+Needs the `analysis` dependency group: `uv run --group analysis python analysis/...`.
 """
 
 from __future__ import annotations
@@ -36,6 +40,12 @@ import os
 import numpy as np
 import pandas as pd
 import torch
+
+# Sibling modules: running the script puts its own folder on sys.path.
+from common import GRID, HANDOFFS
+from plot_dynamics import fig_dynamics
+from plot_geometry import fig_geometry
+from plot_latent import fig_latent, latent_report
 
 from algorithm_translation.cli import ALGO_CHOICES, make_parser, population_sizes
 from algorithm_translation.cli.scenario import add_scenario_args, resolve_test_ids
@@ -67,14 +77,10 @@ from algorithm_translation.train_loop import (
     resolve_model_path,
 )
 
-HANDOFFS = ("translated", "prior", "lossy", "cold")
-COLORS = {"translated": "#2563eb", "prior": "#f59e0b", "lossy": "#6b7280", "cold": "#111827"}
-GRID = 200  # points on the normalized post-switch budget axis [0, 1]
-
-
 # --------------------------------------------------------------------------- #
 # geometry: what the CMA-ES decoder emits                                     #
 # --------------------------------------------------------------------------- #
+
 
 def cmaes_geometry(state, *, swarm_x=None, prior_cov=None) -> dict:
     """Decoded CMA-ES geometry of a canonical state (``sigma_cov`` = Sigma =
@@ -90,7 +96,7 @@ def cmaes_geometry(state, *, swarm_x=None, prior_cov=None) -> dict:
     cov = 0.5 * (cov + cov.T)
     w, V = np.linalg.eigh(cov)
     w = np.clip(w, 1e-24, None)
-    step = float(np.exp(0.5 * np.mean(np.log(w))))          # det(Sigma)^(1/2D)
+    step = float(np.exp(0.5 * np.mean(np.log(w))))  # det(Sigma)^(1/2D)
     out = {
         "step_scale": step,
         "condition": float(np.sqrt(w.max() / w.min())),
@@ -122,6 +128,7 @@ def cmaes_geometry(state, *, swarm_x=None, prior_cov=None) -> dict:
 # latent space: the encoder's global vector g                                 #
 # --------------------------------------------------------------------------- #
 
+
 def encode_g(pair, state) -> np.ndarray:
     """The encoder's global latent vector g (R^H) for a canonical source state."""
     batch = collate([state])
@@ -147,10 +154,13 @@ def warp_values(state, seed: int):
         return lo + span * np.interp(np.clip((np.asarray(val) - lo) / span, 0, 1), tg, pg)
 
     return CanonicalState(
-        state.algo, state.positions,
+        state.algo,
+        state.positions,
         torch.as_tensor(w(y), dtype=torch.float32),
-        state.best_x, torch.as_tensor(float(w(by)), dtype=torch.float32),
-        state.specific, state.aux,
+        state.best_x,
+        torch.as_tensor(float(w(by)), dtype=torch.float32),
+        state.specific,
+        state.aux,
     )
 
 
@@ -169,17 +179,35 @@ def warp_invariance(pair, src_state, target, n_handoff, seg_seed, g0, cond0, war
             c = cmaes_geometry(st).get("condition", float("nan"))
             if np.isfinite(c):
                 dcond.append(abs(c - cond0) / (cond0 + 1e-9))
-    return (float(np.median(dg)) if dg else float("nan"),
-            float(np.median(dcond)) if dcond else float("nan"))
+    return (
+        float(np.median(dg)) if dg else float("nan"),
+        float(np.median(dcond)) if dcond else float("nan"),
+    )
 
 
 # --------------------------------------------------------------------------- #
 # one held-out episode: warmup once, 4 hand-offs, trajectories + geometry      #
 # --------------------------------------------------------------------------- #
 
-def run_episode(pair, source, target, problem_id, suite, *, fe_multiplier, n_src, n_tgt,
-                seed, problem_idx, seed_rep, switch_cdb, decades=4.0, warp_seeds=(0, 1),
-                latent_only=False):
+
+def run_episode(
+    pair,
+    source,
+    target,
+    problem_id,
+    suite,
+    *,
+    fe_multiplier,
+    n_src,
+    n_tgt,
+    seed,
+    problem_idx,
+    seed_rep,
+    switch_cdb,
+    decades=4.0,
+    warp_seeds=(0, 1),
+    latent_only=False,
+):
     """Mirrors evaluation.heldout.evaluate_problem (same seeds, same metric keys)
     and additionally returns per-hand-off trajectories and CMA-ES geometry.
     Returns (row, traj) or None when the source has no full state at the switch."""
@@ -193,9 +221,14 @@ def run_episode(pair, source, target, problem_id, suite, *, fe_multiplier, n_src
     switch, x_probe, y_probe = sample_episode_start(prob, max_fe, pop, rng, switch_cdb)
     i_best = int(np.argmin(y_probe))
     src = make_optimizer(
-        source, cfg, max_fe=max_fe, target_fe=switch,
+        source,
+        cfg,
+        max_fe=max_fe,
+        target_fe=switch,
         seed=derive_seed(seed, problem_idx, Stream.WARMUP, seed_rep),
-        n_individuals=n_src, best_y=float(y_probe[i_best]), n_fe_start=len(y_probe),
+        n_individuals=n_src,
+        best_y=float(y_probe[i_best]),
+        n_fe_start=len(y_probe),
     )
     src.set_data(best_x=x_probe[i_best], best_y=float(y_probe[i_best]))
     src.optimize()
@@ -217,12 +250,23 @@ def run_episode(pair, source, target, problem_id, suite, *, fe_multiplier, n_src
     n_handoff = handoff_size(target, cfg, max_fe, n_tgt, native_src)
     scorer = SwitchScorer(
         SwitchPoint(
-            cfg=cfg, max_fe=max_fe, n_fe=src.n_function_evaluations,
-            best_y=best_after_warmup, scale=max(best_after_warmup - opt_val, 1e-12),
-            optimum=opt_val, source_algo=source, target_algo=target,
-            source_native=native_src, n_source=n_src, n_target=n_tgt, n_handoff=n_handoff,
+            cfg=cfg,
+            max_fe=max_fe,
+            n_fe=src.n_function_evaluations,
+            best_y=best_after_warmup,
+            scale=max(best_after_warmup - opt_val, 1e-12),
+            optimum=opt_val,
+            source_algo=source,
+            target_algo=target,
+            source_native=native_src,
+            n_source=n_src,
+            n_target=n_tgt,
+            n_handoff=n_handoff,
         ),
-        modes=["coldtarget"], seeds=[seg_seed], measure="aocc", decades=decades,
+        modes=["coldtarget"],
+        seeds=[seg_seed],
+        measure="aocc",
+        decades=decades,
     )
 
     translated_state, action = translate_with_action(
@@ -241,10 +285,15 @@ def run_episode(pair, source, target, problem_id, suite, *, fe_multiplier, n_src
     results = {"translated": tr_res, "prior": prior_res, "lossy": lossy_res, "cold": cold_res}
 
     row = {
-        "problem_id": problem_id, "function": function_label(problem_id), "dim": dim,
-        "direction": f"{source}->{target}", "switch_fe": int(switch),
-        "frac_budget": float(switch / max_fe), "optimum": opt_val,
-        "best_after_warmup": best_after_warmup, "remaining_gap": best_after_warmup - opt_val,
+        "problem_id": problem_id,
+        "function": function_label(problem_id),
+        "dim": dim,
+        "direction": f"{source}->{target}",
+        "switch_fe": int(switch),
+        "frac_budget": float(switch / max_fe),
+        "optimum": opt_val,
+        "best_after_warmup": best_after_warmup,
+        "remaining_gap": best_after_warmup - opt_val,
         "action_rms": float(np.sqrt(np.mean(action**2))) if action.size else 0.0,
         "action_max_abs": float(np.abs(action).max()) if action.size else 0.0,
         **{f"best_{k}": float(r.get("best_so_far_y", float("inf"))) for k, r in results.items()},
@@ -257,7 +306,8 @@ def run_episode(pair, source, target, problem_id, suite, *, fe_multiplier, n_src
         swarm_x = np.asarray(native_src.get("x"), dtype=float)
         prior_state = to_canonical(target, prior_native_d) if prior_native_d is not None else None
         prior_cov = (
-            None if prior_state is None
+            None
+            if prior_state is None
             else np.asarray(prior_state.specific["sigma_cov"].detach().cpu().numpy(), dtype=float)
         )
         geom = cmaes_geometry(translated_state, swarm_x=swarm_x, prior_cov=prior_cov)
@@ -278,14 +328,27 @@ def run_episode(pair, source, target, problem_id, suite, *, fe_multiplier, n_src
     # monotone rescaling of the objective values?
     if warp_seeds:
         row["warp_dg"], row["warp_dcond"] = warp_invariance(
-            pair, src_canon, target, n_handoff, seg_seed, g0,
-            row.get("tr_condition", float("nan")), warp_seeds,
+            pair,
+            src_canon,
+            target,
+            n_handoff,
+            seg_seed,
+            g0,
+            row.get("tr_condition", float("nan")),
+            warp_seeds,
         )
 
     # --- trajectories: convergence curve + FE-to-target per hand-off --------- #
     g_hi = max(best_after_warmup - opt_val, 1e-12)
-    traj = {"dim": dim, "function": row["function"], "g": g0, "curves": {}, "ttt": {},
-            "tr_c_eig": geom.get("c_eig"), "prior_c_eig": prior_c_eig}
+    traj = {
+        "dim": dim,
+        "function": row["function"],
+        "g": g0,
+        "curves": {},
+        "ttt": {},
+        "tr_c_eig": geom.get("c_eig"),
+        "prior_c_eig": prior_c_eig,
+    }
     for k, r in results.items():
         yh = r.get("y_history")
         if yh is None or len(yh) == 0:
@@ -295,11 +358,11 @@ def run_episode(pair, source, target, problem_id, suite, *, fe_multiplier, n_src
         if k != "cold":  # post-switch runs know the incumbent and start at FE=switch
             best = np.minimum(best_after_warmup, best)
             fe = switch + np.arange(len(best))
-        else:            # cold ran from FE 0; show its best-so-far over the whole run
+        else:  # cold ran from FE 0; show its best-so-far over the whole run
             fe = np.arange(len(best))
         gap = np.clip(best - opt_val, g_hi * 10.0 ** (-decades), g_hi)
-        v = np.log10(g_hi / gap) / decades                      # [0,1], = AOCC integrand
-        t = fe / max_fe                                          # budget fraction
+        v = np.log10(g_hi / gap) / decades  # [0,1], = AOCC integrand
+        t = fe / max_fe  # budget fraction
         traj["curves"][k] = np.interp(np.linspace(0, 1, GRID), np.clip(t, 0, 1), v)
         traj["ttt"][k] = _fe_to_targets(best - opt_val, fe / max_fe)
     return row, traj
@@ -319,6 +382,7 @@ def _fe_to_targets(gap: np.ndarray, frac: np.ndarray) -> dict:
 # collection                                                                  #
 # --------------------------------------------------------------------------- #
 
+
 def collect(pair, args, test_ids, directions, switch_cdb):
     suite = IOHSuite()
     sizes = population_sizes(args)
@@ -332,9 +396,19 @@ def collect(pair, args, test_ids, directions, switch_cdb):
             for rep in range(args.eval_reps):
                 done += 1
                 res = run_episode(
-                    pair, source, target, pid, suite, fe_multiplier=args.fe_multiplier,
-                    n_src=n_src, n_tgt=n_tgt, seed=args.seed, problem_idx=p_idx,
-                    seed_rep=rep, switch_cdb=switch_cdb, warp_seeds=tuple(range(args.warp_seeds)),
+                    pair,
+                    source,
+                    target,
+                    pid,
+                    suite,
+                    fe_multiplier=args.fe_multiplier,
+                    n_src=n_src,
+                    n_tgt=n_tgt,
+                    seed=args.seed,
+                    problem_idx=p_idx,
+                    seed_rep=rep,
+                    switch_cdb=switch_cdb,
+                    warp_seeds=tuple(range(args.warp_seeds)),
                 )
                 if res is not None:
                     rows.append(res[0])
@@ -356,9 +430,20 @@ def collect_train_latents(pair, args, train_ids, switch_cdb, source, target, n):
     gs = []
     for c, idx in enumerate(pick):
         res = run_episode(
-            pair, source, target, pool[int(idx)], suite, fe_multiplier=args.fe_multiplier,
-            n_src=n_src, n_tgt=n_tgt, seed=args.seed, problem_idx=int(idx), seed_rep=0,
-            switch_cdb=switch_cdb, warp_seeds=(), latent_only=True,
+            pair,
+            source,
+            target,
+            pool[int(idx)],
+            suite,
+            fe_multiplier=args.fe_multiplier,
+            n_src=n_src,
+            n_tgt=n_tgt,
+            seed=args.seed,
+            problem_idx=int(idx),
+            seed_rep=0,
+            switch_cdb=switch_cdb,
+            warp_seeds=(),
+            latent_only=True,
         )
         if res is not None:
             gs.append(res[1]["g"])
@@ -371,6 +456,7 @@ def collect_train_latents(pair, args, train_ids, switch_cdb, source, target, n):
 # reporting: tables                                                           #
 # --------------------------------------------------------------------------- #
 
+
 def holistic_tables(df: pd.DataFrame) -> str:
     lines = ["# Holistic held-out evaluation\n", f"Episodes: {len(df)}\n"]
     blocks = [("ALL", df)] + [(d, df[df.direction == d]) for d in sorted(df.direction.unique())]
@@ -380,10 +466,18 @@ def holistic_tables(df: pd.DataFrame) -> str:
         m = heldout_metrics(sub.to_dict("records"))
         lines.append(f"\n## {direction}  (n={m.get('n_problems', 0)})\n")
         lines.append("| metric | value |\n|---|---|")
-        for k in ("reward/relative", "win_rate/aocc_vs_prior", "tie_rate/aocc_vs_prior",
-                  "win_rate/translated_vs_lossy", "win_rate/translated_vs_cold",
-                  "win_rate/translated_vs_prior", "log10_prec/translated",
-                  "log10_prec/prior", "log10_prec/lossy", "log10_prec/cold"):
+        for k in (
+            "reward/relative",
+            "win_rate/aocc_vs_prior",
+            "tie_rate/aocc_vs_prior",
+            "win_rate/translated_vs_lossy",
+            "win_rate/translated_vs_cold",
+            "win_rate/translated_vs_prior",
+            "log10_prec/translated",
+            "log10_prec/prior",
+            "log10_prec/lossy",
+            "log10_prec/cold",
+        ):
             if k in m:
                 lines.append(f"| {k} | {m[k]:+.4f} |")
         fns = sorted({k.split("/")[1] for k in m if k.startswith("by_fn/")})
@@ -391,8 +485,10 @@ def holistic_tables(df: pd.DataFrame) -> str:
             lines.append("\n### Per held-out function\n")
             lines.append("| function | reward/relative | win_rate aocc_vs_prior |\n|---|---|---|")
             for f in fns:
-                lines.append(f"| {f} | {m[f'by_fn/{f}/reward/relative']:+.4f} "
-                             f"| {m[f'by_fn/{f}/win_rate/aocc_vs_prior']:.3f} |")
+                lines.append(
+                    f"| {f} | {m[f'by_fn/{f}/reward/relative']:+.4f} "
+                    f"| {m[f'by_fn/{f}/win_rate/aocc_vs_prior']:.3f} |"
+                )
     return "\n".join(lines) + "\n"
 
 
@@ -400,10 +496,14 @@ def ert_table(trajs: list) -> str:
     """FE-to-target (budget fraction) and success rate per hand-off, plus
     translated speedup over prior (prior median / translated median)."""
     lines = ["\n## ERT-style FE-to-target (post-switch, budget fraction)\n"]
-    lines.append("Median budget fraction to reach each precision target (lower = "
-                 "faster), success rate in (), and translated speedup over prior.\n")
-    lines.append("| target | translated | prior | lossy | cold | speedup vs prior |\n"
-                 "|---|---|---|---|---|---|")
+    lines.append(
+        "Median budget fraction to reach each precision target (lower = "
+        "faster), success rate in (), and translated speedup over prior.\n"
+    )
+    lines.append(
+        "| target | translated | prior | lossy | cold | speedup vs prior |\n"
+        "|---|---|---|---|---|---|"
+    )
     for tau in ERT_TARGETS:
         cell = {}
         for k in HANDOFFS:
@@ -414,330 +514,33 @@ def ert_table(trajs: list) -> str:
         mt, mp = cell["translated"][0], cell["prior"][0]
         speed = (mp / mt) if (np.isfinite(mt) and np.isfinite(mp) and mt > 0) else float("nan")
         row = " | ".join(
-            f"{cell[k][0]:.3f} ({cell[k][1]:.0%})" if np.isfinite(cell[k][0])
+            f"{cell[k][0]:.3f} ({cell[k][1]:.0%})"
+            if np.isfinite(cell[k][0])
             else f"- ({cell[k][1]:.0%})"
             for k in HANDOFFS
         )
-        lines.append(f"| {tau:.0e} | {row} | {speed:.2f}x |" if np.isfinite(speed)
-                     else f"| {tau:.0e} | {row} | - |")
+        lines.append(
+            f"| {tau:.0e} | {row} | {speed:.2f}x |"
+            if np.isfinite(speed)
+            else f"| {tau:.0e} | {row} | - |"
+        )
     return "\n".join(lines) + "\n"
 
 
 # --------------------------------------------------------------------------- #
-# reporting: figures                                                          #
+# command line                                                                #
 # --------------------------------------------------------------------------- #
 
-def _median_band(curves: list[np.ndarray]):
-    a = np.vstack(curves)
-    return np.nanmedian(a, 0), np.nanpercentile(a, 25, 0), np.nanpercentile(a, 75, 0)
-
-
-def fig_dynamics(df, trajs, out_dir):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    grid = np.linspace(0, 1, GRID)
-    fig, ax = plt.subplots(2, 2, figsize=(15, 10))
-
-    # (1) convergence curves: median fraction of log-gap closed vs budget.
-    for k in HANDOFFS:
-        cs = [t["curves"][k] for t in trajs if k in t["curves"]]
-        if not cs:
-            continue
-        med, lo, hi = _median_band(cs)
-        ax[0, 0].plot(grid, med, color=COLORS[k], label=k)
-        ax[0, 0].fill_between(grid, lo, hi, color=COLORS[k], alpha=0.12)
-    ax[0, 0].set(title="Convergence (median), post-switch",
-                 xlabel="budget fraction", ylabel="log-gap closed vs switch [0,1]")
-    ax[0, 0].legend()
-
-    # (2) transient zoom: first 20% of the budget.
-    zc = int(GRID * 0.2)
-    for k in HANDOFFS:
-        cs = [t["curves"][k] for t in trajs if k in t["curves"]]
-        if cs:
-            ax[0, 1].plot(grid[:zc], _median_band(cs)[0][:zc], color=COLORS[k], label=k)
-    ax[0, 1].set(title="Transient (first 20%): the re-adaptation dip",
-                 xlabel="budget fraction", ylabel="log-gap closed")
-    ax[0, 1].legend()
-
-    # (3) ERT speedup over prior per target.
-    def _med_ttt(k, tau):
-        return np.nanmedian([t["ttt"][k][float(tau)] for t in trajs if k in t["ttt"]])
-
-    speeds = []
-    for tau in ERT_TARGETS:
-        mt, mp = _med_ttt("translated", tau), _med_ttt("prior", tau)
-        ok = np.isfinite(mt) and np.isfinite(mp) and mt > 0
-        speeds.append(mp / mt if ok else np.nan)
-    xs = [f"{t:.0e}" for t in ERT_TARGETS]
-    ax[1, 0].bar(xs, speeds, color=COLORS["translated"])
-    ax[1, 0].axhline(1.0, color="k", lw=1)
-    ax[1, 0].set(title="ERT speedup over prior (>1 = faster)",
-                 xlabel="precision target", ylabel="prior / translated median FE")
-
-    # (4) win-rate heatmap, function x dimension.
-    funcs = sorted(df.function.unique())
-    dims = sorted(df.dim.unique())
-    H = np.full((len(funcs), len(dims)), np.nan)
-    for i, f in enumerate(funcs):
-        for j, d in enumerate(dims):
-            sub = df[(df.function == f) & (df.dim == d)]
-            if len(sub):
-                tie = np.isclose(sub.aocc_translated, sub.aocc_prior)
-                wins = (sub.aocc_translated > sub.aocc_prior) + 0.5 * tie
-                H[i, j] = wins.mean()
-    im = ax[1, 1].imshow(H, aspect="auto", cmap="RdBu", vmin=0.2, vmax=0.8, origin="upper")
-    ax[1, 1].set(title="win_rate aocc_vs_prior (function x dim)",
-                 xticks=range(len(dims)), yticks=range(len(funcs)),
-                 xticklabels=[f"d{d}" for d in dims], yticklabels=funcs, xlabel="dimension")
-    for i in range(len(funcs)):
-        for j in range(len(dims)):
-            if np.isfinite(H[i, j]):
-                ax[1, 1].text(j, i, f"{H[i, j]:.2f}", ha="center", va="center", fontsize=8)
-    fig.colorbar(im, ax=ax[1, 1], fraction=0.046)
-
-    fig.tight_layout()
-    p = os.path.join(out_dir, "dynamics.png")
-    fig.savefig(p, dpi=130)
-    print(f"wrote {p}")
-
-
-def fig_geometry(df, trajs, out_dir):
-    have_geom = df.get("tr_step_scale", pd.Series(dtype=float)).notna()
-    cma = df[df.direction.str.endswith("->CMAES") & have_geom]
-    if not len(cma):
-        return
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    fig, ax = plt.subplots(2, 3, figsize=(17, 10))
-
-    # (1) eigenvalue spectrum of C (det=1), translated vs prior, at the modal dim.
-    d0 = int(cma.dim.mode().iloc[0])
-    tr_e = [t["tr_c_eig"] for t in trajs if t["dim"] == d0 and t.get("tr_c_eig")]
-    pr_e = [t["prior_c_eig"] for t in trajs if t["dim"] == d0 and t.get("prior_c_eig")]
-    if tr_e:
-        ax[0, 0].plot(range(1, d0 + 1), np.median(np.vstack(tr_e), 0), "o-",
-                      color=COLORS["translated"], label="translated")
-    if pr_e:
-        ax[0, 0].plot(range(1, d0 + 1), np.median(np.vstack(pr_e), 0), "s-",
-                      color=COLORS["prior"], label="prior")
-    ax[0, 0].set(title=f"C eigenvalue spectrum (d={d0}, det(C)=1)", yscale="log",
-                 xlabel="axis (largest->smallest)", ylabel="eigenvalue")
-    ax[0, 0].legend()
-
-    # (2) principal-axis orientation: alignment with swarm PCA and with prior.
-    for col, c, lbl in (("tr_orient_cos_swarm", COLORS["lossy"], "vs swarm PCA"),
-                        ("tr_orient_cos_prior", COLORS["prior"], "vs prior axis")):
-        if col in cma:
-            ax[0, 1].hist(cma[col].dropna(), bins=30, alpha=0.6, color=c, label=lbl)
-    ax[0, 1].set(title="Top-axis orientation alignment (|cos|)",
-                 xlabel="|cos angle|", ylabel="episodes")
-    ax[0, 1].legend()
-
-    # (3) mean re-centring (in sigmas off the incumbent).
-    if "tr_mean_shift" in cma:
-        ax[0, 2].hist(cma.tr_mean_shift.dropna(), bins=40, color=COLORS["translated"])
-        ax[0, 2].set(title="Mean offset from incumbent",
-                     xlabel="||mean - incumbent|| / sigma", ylabel="episodes")
-
-    # (4) evolution-path norms, translated vs prior.
-    pairs = [("tr_pc_norm", "prior_pc_norm", "p_c"), ("tr_ps_norm", "prior_ps_norm", "p_s")]
-    data, labels = [], []
-    for tr, pr, name in pairs:
-        if tr in cma:
-            data.append(cma[tr].dropna())
-            labels.append(f"{name} tr")
-        if pr in cma:
-            data.append(cma[pr].dropna())
-            labels.append(f"{name} prior")
-    if data:
-        ax[1, 0].boxplot(data, labels=labels, showfliers=False)
-        ax[1, 0].set(title="Evolution-path norms", ylabel="L2 norm")
-
-    # (5) step scale vs the true remaining gap at the switch.
-    ax[1, 1].scatter(cma.remaining_gap, cma.tr_step_scale, s=12, alpha=0.5,
-                     color=COLORS["translated"], label="translated")
-    if "prior_step_scale" in cma:
-        ax[1, 1].scatter(cma.remaining_gap, cma.prior_step_scale, s=12, alpha=0.4,
-                         color=COLORS["prior"], label="prior")
-    ax[1, 1].set(title="Step scale vs remaining gap", xscale="log", yscale="log",
-                 xlabel="best_after_warmup - optimum", ylabel="step scale")
-    ax[1, 1].legend()
-
-    # (6) anisotropy (condition) by dimension, translated vs prior.
-    dims = sorted(cma.dim.unique())
-    tr = [cma[cma.dim == d].tr_condition.dropna() for d in dims]
-    pr = [cma[cma.dim == d].prior_condition.dropna() for d in dims]
-    pos = np.arange(len(dims))
-    ax[1, 2].boxplot(tr, positions=pos - 0.17, widths=0.3, showfliers=False,
-                     patch_artist=True, boxprops={"facecolor": COLORS["translated"]})
-    ax[1, 2].boxplot(pr, positions=pos + 0.17, widths=0.3, showfliers=False,
-                     patch_artist=True, boxprops={"facecolor": COLORS["prior"]})
-    ax[1, 2].set(title="Anisotropy by dim (blue=translated, orange=prior)", yscale="log",
-                 xticks=pos, xticklabels=[f"d{d}" for d in dims], ylabel="condition number")
-
-    fig.tight_layout()
-    p = os.path.join(out_dir, "geometry.png")
-    fig.savefig(p, dpi=130)
-    print(f"wrote {p}")
-
-
-# --------------------------------------------------------------------------- #
-# latent space analysis                                                       #
-# --------------------------------------------------------------------------- #
-
-def _probe_r2(X: np.ndarray, y: np.ndarray, seed: int = 0, lam: float = 10.0) -> float:
-    """Held-out R^2 of a RIDGE linear probe g -> y (70/30 split, standardized
-    features, centred target). High = the target is linearly decodable from the
-    latent. Ridge (lam) is required: g has ~64 correlated dims, so an
-    unregularized fit overfits and gives wildly negative held-out R^2."""
-    m = np.isfinite(y)
-    X, y = X[m], y[m]
-    if len(y) < 30 or np.std(y) < 1e-12:
-        return float("nan")
-    rng = np.random.default_rng(seed)
-    idx = rng.permutation(len(y))
-    cut = int(0.7 * len(y))
-    tr, te = idx[:cut], idx[cut:]
-    mu, sd = X[tr].mean(0), X[tr].std(0) + 1e-9
-    Xtr, Xte = (X[tr] - mu) / sd, (X[te] - mu) / sd
-    ymu = y[tr].mean()
-    # ridge normal equations on standardized features, intercept = ymu.
-    A = Xtr.T @ Xtr + lam * np.eye(Xtr.shape[1])
-    w = np.linalg.solve(A, Xtr.T @ (y[tr] - ymu))
-    pred = Xte @ w + ymu
-    ss_res = float(np.sum((y[te] - pred) ** 2))
-    ss_tot = float(np.sum((y[te] - y[te].mean()) ** 2)) + 1e-12
-    return 1.0 - ss_res / ss_tot
-
-
-def _knn_mean_dist(q: np.ndarray, ref: np.ndarray, k: int = 10) -> np.ndarray:
-    """Mean distance from each row of ``q`` to its ``k`` nearest rows in ``ref``."""
-    out = np.empty(len(q))
-    for i, v in enumerate(q):
-        d = np.sort(np.linalg.norm(ref - v, axis=1))
-        out[i] = d[:k].mean()
-    return out
-
-
-def latent_report(df: pd.DataFrame, trajs: list, g_train: np.ndarray) -> str:
-    g = np.vstack([t["g"] for t in trajs])
-    df["advantage"] = df.aocc_translated - df.aocc_prior
-    ref = g_train if g_train.size else g
-    mu, sd = ref.mean(0), ref.std(0) + 1e-9
-    df["ood_dist"] = _knn_mean_dist((g - mu) / sd, (ref - mu) / sd, k=min(10, len(ref)))
-
-    lines = ["\n## Latent space (encoder global vector g)\n"]
-    # warp-invariance: does g ignore a monotone value rescaling?
-    if "warp_dg" in df and df.warp_dg.notna().any():
-        gi = (g - mu) / sd
-        rng = np.random.default_rng(0)
-        pairs = rng.integers(0, len(gi), size=(min(4000, len(gi) * 20), 2))
-        base = np.median([np.linalg.norm(gi[a] - gi[b]) / (np.linalg.norm(gi[a]) + 1e-9)
-                          for a, b in pairs if a != b])
-        lines.append(f"- **Monotone-warp invariance of g:** median relative shift "
-                     f"**{df.warp_dg.median():.3f}** vs between-problem baseline "
-                     f"{base:.3f} (smaller ⇒ the representation ignores value scale).")
-        if "warp_dcond" in df and df.warp_dcond.notna().any():
-            lines.append(f"- **Warp invariance of the decoded CMA-ES anisotropy:** "
-                         f"median relative change **{df.warp_dcond.median():.3f}**.")
-    # OOD distance vs failure
-    adv, ood = df.advantage.to_numpy(), df.ood_dist.to_numpy()
-    good = np.isfinite(adv) & np.isfinite(ood)
-    if good.sum() > 10:
-        r = float(np.corrcoef(ood[good], adv[good])[0, 1])
-        lines.append(f"- **Latent OOD distance vs advantage:** corr(ood_dist, "
-                     f"aocc_translated-aocc_prior) = **{r:+.3f}** "
-                     f"(negative ⇒ it does worse the further the state is from the "
-                     f"training manifold).")
-    # linear probes on g
-    lines.append("- **Linear probes on g (held-out R²; high ⇒ linearly encoded):**")
-    probes = {"log10 remaining gap (value scale)": np.log10(np.maximum(df.remaining_gap, 1e-12)),
-              "dimension": df.dim.astype(float)}
-    if "prior_condition" in df:
-        probes["prior anisotropy"] = df.prior_condition.astype(float)
-    for name, y in probes.items():
-        lines.append(f"    - {name}: R² = {_probe_r2(g, y.to_numpy()):+.3f}")
-    return "\n".join(lines) + "\n"
-
-
-def fig_latent(df, trajs, g_train, out_dir):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    g = np.vstack([t["g"] for t in trajs])
-    fig, ax = plt.subplots(2, 2, figsize=(14, 10))
-
-    # (1) PCA of g, colored by dimension.
-    gc = g - g.mean(0)
-    _, _, Vt = np.linalg.svd(gc, full_matrices=False)
-    P = gc @ Vt[:2].T
-    sc = ax[0, 0].scatter(P[:, 0], P[:, 1], c=df.dim, cmap="viridis", s=14, alpha=0.7)
-    ax[0, 0].set(title="Latent g (PCA), colored by dimension", xlabel="PC1", ylabel="PC2")
-    fig.colorbar(sc, ax=ax[0, 0], label="dim")
-
-    # (2) OOD distance vs advantage, with a binned trend.
-    ax[0, 1].scatter(df.ood_dist, df.advantage, s=12, alpha=0.4, color=COLORS["translated"])
-    ax[0, 1].axhline(0, color="k", lw=1)
-    try:
-        q = pd.qcut(df.ood_dist, 8, duplicates="drop")
-        gb = df.groupby(q, observed=True).advantage.median()
-        ax[0, 1].plot([iv.mid for iv in gb.index], gb.values, "o-",
-                      color=COLORS["prior"], label="median")
-        ax[0, 1].legend()
-    except Exception:
-        pass
-    ax[0, 1].set(title="Latent OOD distance vs advantage",
-                 xlabel="mean kNN dist to training manifold", ylabel="aocc translated - prior")
-
-    # (3) warp-invariance of g vs the between-problem baseline.
-    if "warp_dg" in df and df.warp_dg.notna().any():
-        ref = g_train if g_train.size else g
-        mu, sd = ref.mean(0), ref.std(0) + 1e-9
-        gi = (g - mu) / sd
-        rng = np.random.default_rng(0)
-        pairs = rng.integers(0, len(gi), size=(min(4000, len(gi) * 20), 2))
-        base = [np.linalg.norm(gi[a] - gi[b]) / (np.linalg.norm(gi[a]) + 1e-9)
-                for a, b in pairs if a != b]
-        ax[1, 0].hist(base, bins=40, alpha=0.5, color=COLORS["lossy"],
-                      label="between-problem", density=True)
-        ax[1, 0].hist(df.warp_dg.dropna(), bins=40, alpha=0.6, color=COLORS["translated"],
-                      label="monotone warp", density=True)
-        ax[1, 0].set(title="Relative shift of g: warp vs between-problem",
-                     xlabel="relative ||Δg||", ylabel="density")
-        ax[1, 0].legend()
-
-    # (4) linear-probe decodability bar.
-    probes = {"value scale": np.log10(np.maximum(df.remaining_gap, 1e-12)),
-              "dim": df.dim.astype(float)}
-    if "prior_condition" in df:
-        probes["prior anisotropy"] = df.prior_condition.astype(float)
-    names = list(probes)
-    r2 = [_probe_r2(g, probes[n].to_numpy()) for n in names]
-    ax[1, 1].bar(names, r2, color=COLORS["translated"])
-    ax[1, 1].axhline(0, color="k", lw=1)
-    ax[1, 1].set(title="Linear-probe decodability from g (held-out R²)",
-                 ylabel="R²", ylim=(min(0, min(r2) - 0.05), 1))
-
-    fig.tight_layout()
-    p = os.path.join(out_dir, "latent.png")
-    fig.savefig(p, dpi=130)
-    print(f"wrote {p}")
-
-
-# --------------------------------------------------------------------------- #
 
 def parse_args():
     p = make_parser(description=__doc__)
     p.add_argument("algo_a", choices=ALGO_CHOICES)
     p.add_argument("algo_b", choices=ALGO_CHOICES)
-    p.add_argument("--model", default=None,
-                   help="translator checkpoint (default: models/<A>_<B>_{ppo,grpo}.pt)")
+    p.add_argument(
+        "--model",
+        default=None,
+        help="translator checkpoint (default: models/<A>_<B>_{ppo,grpo}.pt)",
+    )
     add_scenario_args(p, for_eval=True)
     p.add_argument("--fe-multiplier", type=int, default=2000)
     p.add_argument("--n-individuals", type=int, default=None)
@@ -745,21 +548,28 @@ def parse_args():
     p.add_argument("--n-individuals-b", type=int, default=None)
     p.add_argument("--max-problems", type=int, default=0, help="cap problems per direction (0=all)")
     p.add_argument("--eval-reps", type=int, default=1)
-    p.add_argument("--switch-cdb", type=float, default=None,
-                   help="switch-point warp; default: the checkpoint's stored value")
+    p.add_argument(
+        "--switch-cdb",
+        type=float,
+        default=None,
+        help="switch-point warp; default: the checkpoint's stored value",
+    )
     p.add_argument("--seed", type=int, default=123)
     p.add_argument("--device", default="cpu")
     p.add_argument("--out-dir", default="analysis/out")
-    p.add_argument("--both-directions", action="store_true",
-                   help="also evaluate algo_b -> algo_a. OFF by default: the env "
-                   "start is deterministic (always algo_a -> algo_b), so the "
-                   "reverse is an untrained direction.")
-    p.add_argument("--warp-seeds", type=int, default=2,
-                   help="monotone value-warps per episode for the latent/decoded "
-                   "invariance test (0 disables)")
-    p.add_argument("--train-latent-n", type=int, default=300,
-                   help="training problems sampled to build the latent reference "
-                   "manifold for the OOD-distance analysis (0 disables)")
+    p.add_argument(
+        "--warp-seeds",
+        type=int,
+        default=2,
+        help="monotone value-warps per episode for the latent/decoded invariance test (0 disables)",
+    )
+    p.add_argument(
+        "--train-latent-n",
+        type=int,
+        default=300,
+        help="training problems sampled to build the latent reference "
+        "manifold for the OOD-distance analysis (0 disables)",
+    )
     return p.parse_args()
 
 
@@ -778,8 +588,6 @@ def main():
     print(f"[split] {len(test_ids)} held-out problems; switch_cdb={switch_cdb}")
 
     directions = [(args.algo_a, args.algo_b)]
-    if args.both_directions:
-        directions.append((args.algo_b, args.algo_a))
 
     df, trajs = collect(pair, args, test_ids, directions, switch_cdb)
     if df.empty:
@@ -792,8 +600,13 @@ def main():
     if args.train_latent_n and ckpt_split and ckpt_split.get("train_ids"):
         print("building training-latent reference manifold...")
         g_train = collect_train_latents(
-            pair, args, ckpt_split["train_ids"], switch_cdb,
-            args.algo_a, args.algo_b, args.train_latent_n,
+            pair,
+            args,
+            ckpt_split["train_ids"],
+            switch_cdb,
+            args.algo_a,
+            args.algo_b,
+            args.train_latent_n,
         )
 
     report = holistic_tables(df) + ert_table(trajs) + latent_report(df, trajs, g_train)

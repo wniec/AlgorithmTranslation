@@ -36,11 +36,8 @@ def _reset_with_state(env):
 
 
 def test_group_advantages():
-    adv = group_advantages([1.0, 2.0, 3.0, 6.0])
-    assert abs(adv.mean()) < 1e-12
-    assert abs(adv.std() - 1.0) < 1e-6
-    raw = group_advantages([1.0, 2.0, 3.0, 6.0], scale_by_std=False)
-    np.testing.assert_allclose(raw, [-2.0, -1.0, 0.0, 3.0])
+    # Mean-centered only (Dr. GRPO), never rescaled by the group std.
+    np.testing.assert_allclose(group_advantages([1.0, 2.0, 3.0, 6.0]), [-2.0, -1.0, 0.0, 3.0])
     # The action made no difference -> no signal.
     np.testing.assert_array_equal(group_advantages([0.5, 0.5, 0.5]), np.zeros(3))
 

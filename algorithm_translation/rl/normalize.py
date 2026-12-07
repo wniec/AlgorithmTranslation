@@ -6,7 +6,8 @@ PPO trainer (``algorithm_translation/rl/ppo/``; GRPO needs neither — its
 advantages are group-relative and it has no critic):
 
 * **reward normalization** — rewards are divided by the running std of the
-  *discounted return* (the standard PPO/`VecNormalize` trick), which keeps the
+  *return* (the standard PPO/`VecNormalize` trick; an episode is one step,
+  so the return is the reward), which keeps the
   value targets (and, for PPO, advantages) at ~unit scale even though the
   log-scaled, optimum-relative reward can vary a lot across problems.
 * **observation normalization** — the scalar context vector fed to the critic /
@@ -47,9 +48,7 @@ class RunningMeanStd:
     def std(self) -> np.ndarray:
         return np.sqrt(self.var)
 
-    def normalize(
-        self, x: np.ndarray, center: bool = True, eps: float = 1e-8
-    ) -> np.ndarray:
+    def normalize(self, x: np.ndarray, center: bool = True, eps: float = 1e-8) -> np.ndarray:
         x = np.asarray(x, dtype=np.float64)
         out = (x - self.mean) if center else x
         return (out / (self.std + eps)).astype(np.float32)
@@ -63,28 +62,15 @@ class RunningMeanStd:
         self.count = float(d["count"])
 
 
-def discounted_returns(rewards: list[float], gamma: float) -> list[float]:
-    """The running discounted return ``R_t = gamma * R_{t-1} + r_t`` over one
-    episode — the quantity whose std drives reward normalization."""
-    R = 0.0
-    out = []
-    for r in rewards:
-        R = gamma * R + r
-        out.append(R)
-    return out
-
-
-def normalize_rewards(
-    rewards: list[float], gamma: float, ret_rms: RunningMeanStd
-) -> list[float]:
-    """Scale one episode's rewards by the running std of the discounted return
+def normalize_rewards(rewards: list[float], ret_rms: RunningMeanStd) -> list[float]:
+    """Scale one episode's rewards by the running std of the return
     (the standard PPO/``VecNormalize`` trick; see module docstring). Divides by
     std only — no mean-centering, since the raw reward's sign/magnitude carries
     real signal (e.g. a ``noswitch`` reward is negative exactly when switching
     did worse than staying) that a value/Q function should learn to predict,
     not have subtracted away."""
-    discounted = discounted_returns(rewards, gamma)
-    ret_rms.update(np.asarray(discounted)[:, None])
+    # Episodes are a single step, so the return is the reward itself.
+    ret_rms.update(np.asarray(rewards, dtype=np.float64)[:, None])
     return scale_by_ret_std(rewards, ret_rms)
 
 

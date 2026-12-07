@@ -115,9 +115,7 @@ def add_env_args(p: argparse.ArgumentParser) -> None:
 
 
 def add_logging_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument(
-        "--wandb", action="store_true", help="log metrics to Weights & Biases"
-    )
+    p.add_argument("--wandb", action="store_true", help="log metrics to Weights & Biases")
     p.add_argument("--wandb-project", default=None)
     p.add_argument("--wandb-run-name", default=None)
 
@@ -216,8 +214,6 @@ def build_envs(args, train_ids: list[str]) -> list[TranslationEnv]:
                 n_individuals_b=args.n_individuals_b,
                 reward_mode=args.reward_mode,
                 switch_cdb=args.switch_cdb,
-                scale_feature=getattr(args, "scale_feature", False),
-                use_ela=getattr(args, "use_ela", False),
                 reward_seeds=getattr(args, "reward_seeds", 1),
                 reward_measure=getattr(args, "reward_measure", "aocc"),
                 aocc_decades=getattr(args, "aocc_decades", 4.0),
@@ -261,9 +257,7 @@ class Checkpointer:
     loop's ``on_update`` hook.
     """
 
-    def __init__(
-        self, args, out: str, make_ckpt, translator, test_ids, logger, train_ids=None
-    ):
+    def __init__(self, args, out: str, make_ckpt, translator, test_ids, logger, train_ids=None):
         self.args = args
         self.every = args.save_every
         self.stem, self.ext = os.path.splitext(out)
@@ -272,9 +266,7 @@ class Checkpointer:
         self.test_ids = test_ids
         # Held-in problems: the pure BBOB training problems (no training-only
         # augmentations -- mixtures or rubber-ruler copies).
-        self.train_ids = [
-            i for i in (train_ids or ()) if not is_mixture(i) and not is_rubber(i)
-        ]
+        self.train_ids = [i for i in (train_ids or ()) if not is_mixture(i) and not is_rubber(i)]
         self.n_train_eval = int(getattr(args, "eval_train_problems", 0) or 0)
         # Held-out eval repeats: --eval-reps if given, else as many optimizer
         # seeds as the training reward averages over (--reward-seeds).
@@ -309,8 +301,13 @@ class Checkpointer:
         torch.save(ckpt, path)
 
         self.logger.log({**metrics, "eval/seconds": time.time() - t0}, step=u)
-        summary = ("reward/relative", "win_rate/aocc_vs_prior", "win_rate/translated_vs_lossy",
-                   "log10_prec/translated", "action/nonzero_frac")
+        summary = (
+            "reward/relative",
+            "win_rate/aocc_vs_prior",
+            "win_rate/translated_vs_lossy",
+            "log10_prec/translated",
+            "action/nonzero_frac",
+        )
         head = ", ".join(
             f"{k.removeprefix('eval/')}={v:.3g}"
             for k, v in metrics.items()

@@ -216,16 +216,13 @@ def resample_population(
         idx = torch.argsort(state.values)[:n_target]
     else:
         extra = n_target - n
-        extra_idx = torch.as_tensor(
-            rng.integers(0, n, size=extra), dtype=torch.long, device=device
-        )
+        extra_idx = torch.as_tensor(rng.integers(0, n, size=extra), dtype=torch.long, device=device)
         idx = torch.cat([torch.arange(n, device=device), extra_idx])
 
     positions = state.positions[idx].clone()
     values = state.values[idx]
     specific = {
-        name: (val[idx] if name in per_row else val)
-        for name, val in state.specific.items()
+        name: (val[idx] if name in per_row else val) for name, val in state.specific.items()
     }
 
     if n_target > n:
@@ -238,9 +235,7 @@ def resample_population(
         positions[n:] = positions[n:] + 0.1 * std * noise
 
     aux = {name: val[idx] for name, val in state.aux.items()}
-    return CanonicalState(
-        state.algo, positions, values, state.best_x, state.best_y, specific, aux
-    )
+    return CanonicalState(state.algo, positions, values, state.best_x, state.best_y, specific, aux)
 
 
 # --------------------------------------------------------------------------- #
@@ -325,8 +320,6 @@ def collate(states: list[CanonicalState]) -> CanonicalState:
         values=torch.stack([s.values for s in states]),
         best_x=torch.stack([s.best_x for s in states]),
         best_y=torch.stack([s.best_y for s in states]),
-        specific={
-            k: torch.stack([s.specific[k] for s in states]) for k in states[0].specific
-        },
+        specific={k: torch.stack([s.specific[k] for s in states]) for k in states[0].specific},
         aux={k: torch.stack([s.aux[k] for s in states]) for k in states[0].aux},
     )

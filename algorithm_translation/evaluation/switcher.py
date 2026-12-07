@@ -107,9 +107,7 @@ def run_switcher(mode, algos, checkpoints, problem, optimum, n_for, segment_seed
         else:
             n_target = handoff_size(algo, cfg, max_fe, n_for(algo), native)
             rng = np.random.default_rng(segment_seeds[i])
-            payload, fell_back = _handoff(
-                mode, pair, native, cur_algo, algo, n_target, rng
-            )
+            payload, fell_back = _handoff(mode, pair, native, cur_algo, algo, n_target, rng)
             fallbacks += int(fell_back)
         # A cold segment knows no incumbent; a warm one keeps the champion.
         opt, _ = run_segment(
@@ -178,7 +176,11 @@ def evaluate_problem(
     # The standalone baselines don't depend on the schedule: run them once.
     standalone = {
         f"{algo}_only": run_standalone(
-            algo, problem, max_fe, optimum, n_for(algo),
+            algo,
+            problem,
+            max_fe,
+            optimum,
+            n_for(algo),
             derive_seed(seed, problem_idx, Stream.STANDALONE, k),
         )
         for k, algo in enumerate((algo_a, algo_b))

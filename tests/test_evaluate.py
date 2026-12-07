@@ -101,8 +101,15 @@ def test_zero_action_scores_exactly_the_training_baseline():
     for idx, f in enumerate((1, 10)):
         pid = build_problem_ids({f}, dims=[3], instances=[1])[0]
         row = evaluate_problem(
-            pair, "PSO", "CMAES", pid, IOHSuite(),
-            fe_multiplier=300, n_individuals=12, seed=0, problem_idx=idx,
+            pair,
+            "PSO",
+            "CMAES",
+            pid,
+            IOHSuite(),
+            fe_multiplier=300,
+            n_individuals=12,
+            seed=0,
+            problem_idx=idx,
         )
         assert row is not None
         for k in ("translated", "prior", "lossy", "cold"):
@@ -113,15 +120,23 @@ def test_zero_action_scores_exactly_the_training_baseline():
     assert abs(m["reward/relative"]) < 1e-9
     assert m["win_rate/aocc_vs_prior"] == 0.5 and m["tie_rate/aocc_vs_prior"] == 1.0
     assert {k for k in m if k.startswith("by_fn/")} == {
-        "by_fn/f01/reward/relative", "by_fn/f01/win_rate/aocc_vs_prior",
-        "by_fn/f10/reward/relative", "by_fn/f10/win_rate/aocc_vs_prior",
+        "by_fn/f01/reward/relative",
+        "by_fn/f01/win_rate/aocc_vs_prior",
+        "by_fn/f10/reward/relative",
+        "by_fn/f10/win_rate/aocc_vs_prior",
     }
 
 
 def test_aocc_win_rate_counts_ties_half_and_groups_by_function():
     def row(pid, t, p):
-        return {"problem_id": pid, "aocc_translated": t, "aocc_prior": p,
-                "best_translated": 1.0, "best_prior": 1.0}
+        return {
+            "problem_id": pid,
+            "aocc_translated": t,
+            "aocc_prior": p,
+            "best_translated": 1.0,
+            "best_prior": 1.0,
+        }
+
     rows = [
         row("bbob_f001_i01_d10", 0.6, 0.5),  # win
         row("bbob_f001_i02_d10", 0.4, 0.5),  # loss

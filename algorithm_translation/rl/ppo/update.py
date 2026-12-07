@@ -46,14 +46,11 @@ def _batch_inputs(transitions, mb, device):
 def _refresh_targets(ac, transitions, groups, cfg, ret_rms, device):
     """Value targets and advantages under the *current* critic and reward scale.
 
-    Records live in the sliding-window buffer for several updates; the
-    advantage stored at collection (``r - V_old(s)``, with ``r`` scaled by the
-    return std of that moment) goes stale as the critic and ``ret_rms`` move.
     Every episode is a single terminal step (enforced in the rollout), so the
-    GAE return is just the scaled reward and the advantage is
-    ``r_scaled - V_now(s)`` — cheap to recompute for the whole window each
-    update. Returns ``(values, returns, advantages)`` as float32 tensors indexed
-    like ``transitions``."""
+    return is just the scaled reward and the advantage is ``r_scaled - V(s)``,
+    computed with the critic and ``ret_rms`` at the start of the update.
+    Returns ``(values, returns, advantages)`` as float32 tensors indexed like
+    ``transitions``."""
     scale = float(ret_rms.std.item()) + 1e-8 if ret_rms is not None else 1.0
     rets = torch.tensor([t.reward / scale for t in transitions], dtype=torch.float32)
     values = torch.zeros(len(transitions), dtype=torch.float32)
@@ -74,19 +71,17 @@ def update(
     ret_rms=None,
     update_idx: int = 0,
 ) -> dict:
-    """One PPO update over the buffered ``transitions``.
+    """One PPO update over the rollout's ``transitions``.
 
     ``ret_rms`` is the live return-std estimator (None without reward
-    normalization), used to rescale every buffered reward consistently.
+    normalization), used to rescale the rewards.
     ``update_idx`` varies the minibatch shuffle from update to update."""
     device = torch.device(cfg.device)
     groups: dict[tuple, list[int]] = defaultdict(list)
     for i, tr in enumerate(transitions):
         groups[_group_key(tr)].append(i)
 
-    values_now, rets_all, advs = _refresh_targets(
-        ac, transitions, groups, cfg, ret_rms, device
-    )
+    values_now, rets_all, advs = _refresh_targets(ac, transitions, groups, cfg, ret_rms, device)
     norm_advs = ((advs - advs.mean()) / (advs.std() + 1e-8)).tolist()
     rets_list = rets_all.tolist()
     values_list = values_now.tolist()
@@ -94,7 +89,7 @@ def update(
     # Critic diagnostic: how much of the return variance the value function
     # explains, using the update-start value predictions against the return
     # targets. ~0 means the critic predicts little beyond the mean (so the
-    # advantages are mostly noise); computed once over the whole window.
+    # advantages are mostly noise); computed once over the rollout.
     ev = explained_variance(values_list, rets_list)
 
     # A fresh shuffle each update (seeding with cfg.seed alone would replay the
@@ -114,9 +109,7 @@ def update(
             for start in range(0, len(idxs), cfg.minibatch_size):
                 mb = idxs[start : start + cfg.minibatch_size]
                 states, source_algo, contexts = _batch_inputs(transitions, mb, device)
-                actions = torch.stack([transitions[i].step.action for i in mb]).to(
-                    device
-                )
+                actions = torch.stack([transitions[i].step.action for i in mb]).to(device)
                 old_logp = torch.tensor(
                     [transitions[i].step.log_prob for i in mb],
                     dtype=torch.float32,
@@ -125,12 +118,8 @@ def update(
                 old_value = torch.tensor(
                     [values_list[i] for i in mb], dtype=torch.float32, device=device
                 )
-                adv = torch.tensor(
-                    [norm_advs[i] for i in mb], dtype=torch.float32, device=device
-                )
-                ret = torch.tensor(
-                    [rets_list[i] for i in mb], dtype=torch.float32, device=device
-                )
+                adv = torch.tensor([norm_advs[i] for i in mb], dtype=torch.float32, device=device)
+                ret = torch.tensor([rets_list[i] for i in mb], dtype=torch.float32, device=device)
 
                 logp, entropy, value, std = ac.evaluate_actions(
                     states, source_algo, target_algo, actions, contexts

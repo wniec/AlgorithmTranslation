@@ -95,8 +95,13 @@ def test_bad_mixture_ids_are_rejected():
 def test_env_scores_a_handoff_on_a_mixture():
     pid = mixture_id([4, 10], 0, 5)
     env = TranslationEnv(
-        "MADDE", "CMAES", [pid], IOHSuite(), fe_multiplier=300,
-        reward_mode="absolute", seed=0,
+        "MADDE",
+        "CMAES",
+        [pid],
+        IOHSuite(),
+        fe_multiplier=300,
+        reward_mode="absolute",
+        seed=0,
     )
     for _ in range(50):
         obs, _ = env.reset()

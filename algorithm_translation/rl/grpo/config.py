@@ -36,14 +36,6 @@ class GRPOConfig:
     # like PPO they get their own Adam param group at lr * std_lr_mult.
     std_lr_mult: float = 30.0
     max_grad_norm: float = 1.0
-    # Divide each group's centered rewards by the group's std (standard GRPO).
-    # Default is False (Dr. GRPO): mean-center only, so a group where the action
-    # barely changed the reward (tiny std) contributes a correspondingly small
-    # gradient instead of being renormalized up to unit scale. Std-scaling the
-    # low-signal groups injects near-random gradients -- the policy drifts (KL
-    # rises) without the reward improving -- so mean-centering is steadier when
-    # the per-segment reward is noisy, as it is here.
-    scale_adv_by_std: bool = False
     device: str = "cpu"
     seed: int = 42
     log_every: int = 1
@@ -75,13 +67,13 @@ class GRPOLog:
     history: list[dict] = field(default_factory=list)
 
 
-def group_advantages(rewards, scale_by_std: bool = True, eps: float = 1e-8) -> np.ndarray:
-    """Group-relative advantage: each reward minus the group mean, optionally
-    divided by the group std. A group whose rewards are all equal (the action
-    made no difference) gets all-zero advantages."""
+def group_advantages(rewards) -> np.ndarray:
+    """Group-relative advantage: each reward minus the group mean (Dr. GRPO).
+
+    Not divided by the group std: a group where the action barely changed the
+    reward contributes a correspondingly small gradient instead of being
+    renormalized up to unit scale, which would inject near-random gradients
+    when the per-segment reward is noisy. A group whose rewards are all equal
+    gets all-zero advantages."""
     r = np.asarray(rewards, dtype=np.float64)
-    adv = r - r.mean()
-    if scale_by_std:
-        sd = r.std()
-        adv = adv / (sd + eps) if sd > eps else np.zeros_like(adv)
-    return adv
+    return r - r.mean()

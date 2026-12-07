@@ -1,6 +1,6 @@
 """Custom PPO loop for the state translator.
 
-Standard clipped-surrogate PPO with GAE, specialized for **structured,
+Standard clipped-surrogate PPO, specialized for **structured,
 variable-shape** observations and actions (the optimizer states): the update
 groups transitions by ``(target_algo, D, N)`` and each minibatch is drawn from
 one shape-homogeneous group.
@@ -12,7 +12,7 @@ and ``loop`` (``train_ppo``).
 
 from __future__ import annotations
 
-from algorithm_translation.rl.ppo.config import PPOConfig, PPOLog, RolloutBuffer, Transition
+from algorithm_translation.rl.ppo.config import PPOConfig, PPOLog, Transition
 from algorithm_translation.rl.ppo.loop import train_ppo
 from algorithm_translation.rl.ppo.rollout import (
     collect_rollout,
@@ -24,7 +24,6 @@ from algorithm_translation.rl.ppo.update import explained_variance, update
 __all__ = [
     "PPOConfig",
     "PPOLog",
-    "RolloutBuffer",
     "Transition",
     "collect_rollout",
     "collect_rollout_parallel",

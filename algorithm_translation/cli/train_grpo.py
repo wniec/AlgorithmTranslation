@@ -6,8 +6,7 @@ Same environment, reward and checkpoint format as PPO (``uv run train --ppo``). 
 episode has a single switch, so instead of a learned critic baseline every
 switch state gets a *group* of ``--group-size`` sampled translations, scored from
 that same state under the same post-switch seeds; each candidate's advantage is
-its reward relative to the group (mean-centered by default, as in Dr. GRPO; pass
-``--adv-std-scale`` to also divide by the group std, i.e. standard GRPO). The
+its reward minus the group mean (as in Dr. GRPO, not divided by the group std). The
 policy update is PPO's clipped surrogate, without a critic. Shared CLI/env-building
 logic lives in algorithm_translation/cli/common.py.
 
@@ -96,16 +95,6 @@ def parse_args(argv: list[str] | None = None, prog: str | None = None):
         "negative value penalizes entropy and collapses the policy to NaN.",
     )
     p.add_argument(
-        "--adv-std-scale",
-        dest="scale_adv_by_std",
-        action="store_true",
-        help="divide each group's centered rewards by the group's std (standard "
-        "GRPO). Default is Dr. GRPO: mean-center only, so a group where the "
-        "action barely changed the reward (tiny std) contributes a small "
-        "gradient instead of being renormalized up to unit scale -- steadier "
-        "when the per-segment reward is noisy.",
-    )
-    p.add_argument(
         "--n-workers",
         type=int,
         default=1,
@@ -158,7 +147,6 @@ def main(argv: list[str] | None = None, prog: str | None = None):
         ent_coef=args.ent_coef,
         lr=args.lr,
         std_lr_mult=args.std_lr_mult,
-        scale_adv_by_std=args.scale_adv_by_std,
         device=args.device,
         seed=args.seed,
         n_workers=args.n_workers,

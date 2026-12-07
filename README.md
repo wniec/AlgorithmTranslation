@@ -169,12 +169,11 @@ Shared across both trainers:
   space → stays PSD. Both trainers put a Gaussian over these coordinates (same
   policy network, `ActorCritic`).
 - **Critic**: its own encoder (decoupled from the actor). It additionally
-  consumes a side-input of the 2 progress scalars (running-normalized), widened
-  by `--scale-feature` / `--use-ela` (PPO only). This
+  consumes a side-input of the 2 progress scalars (running-normalized). This
   feeds **only the critic** (the actor/translator stays a function of the
   optimizer state alone, so the evaluator (`uv run eval`) is unaffected).
 - **Normalization** (on by default): rewards are scaled by the running std of the
-  discounted return, and the scalar context observation is standardized by its
+  return (one step per episode, so the reward itself), and the scalar context observation is standardized by its
   running mean/std — both persisted across updates so value targets and
   advantages stay at ~unit scale. The structured optimizer state is already
   per-sample normalized inside the network (`NormContext`). Disable with
@@ -183,8 +182,8 @@ Shared across both trainers:
   and the structured covariance action; minibatches are grouped by
   `(target_algo, D, N)` so every batch is shape-homogeneous.
 
-**PPO** (`algorithm_translation/rl/ppo/`, on-policy): clipped-surrogate + GAE over a
-sliding-window rollout buffer, with PPO value-clipping and a Huber value loss so
+**PPO** (`algorithm_translation/rl/ppo/`, on-policy): clipped-surrogate over each update's
+fresh rollout (an episode is one step, so the advantage is `r - V(s)`), with PPO value-clipping and a Huber value loss so
 a value-function spike can't swamp the policy gradient. Exploration is a learned
 Gaussian whose log-std is **per action segment per target algorithm** (e.g.
 CMA-ES's mean shift, its covariance factor, and PSO's per-particle
@@ -207,8 +206,8 @@ per episode the task is a contextual bandit, so instead of a learned value
 baseline every switch state gets a group of `--group-size` sampled translations.
 Each is scored from that same state under the same post-switch seeds
 (`TranslationEnv.evaluate_action`, which does not advance the episode), and its
-advantage is its reward relative to the group: mean-centered and divided by the
-group std, or only mean-centered with `--no-adv-std-scale`. Between-problem and
+advantage is its reward minus the group mean (Dr. GRPO: not divided by the
+group std, so low-signal groups give small gradients). Between-problem and
 seed variance cancel inside a group. The action-independent reward baselines
 (`noswitch` / `relative` / `coldtarget`) cancel exactly, so `--reward-mode` only
 affects what is logged; each baseline is run once per group and cached. The

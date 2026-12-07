@@ -243,9 +243,7 @@ class MADDE(SubOptimizer):
                 s_cr.append(used_cr[i])
                 s_df.append(abs(df))
             if trial_y[i] <= y[i]:  # trial replaces parent; old parent -> archive
-                archive_x, archive_y = self._archive_add(
-                    archive_x, archive_y, x[i], y[i], np_g
-                )
+                archive_x, archive_y = self._archive_add(archive_x, archive_y, x[i], y[i], np_g)
                 new_x[i], new_y[i] = trial[i], trial_y[i]
 
         m_f, m_cr, k_mem = self._update_memory(s_f, s_cr, s_df, m_f, m_cr, k_mem)

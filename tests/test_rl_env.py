@@ -69,7 +69,12 @@ def test_switch_runs_target_to_end_of_budget():
 def test_start_is_deterministic_a_to_b():
     pids = build_problem_ids({1, 2}, dims=[2], instances=[1])
     env = TranslationEnv(
-        "PSO", "CMAES", pids, IOHSuite(), fe_multiplier=200, n_individuals=12,
+        "PSO",
+        "CMAES",
+        pids,
+        IOHSuite(),
+        fe_multiplier=200,
+        n_individuals=12,
         seed=0,
     )
     for _ in range(4):
@@ -231,9 +236,7 @@ def test_mixed_reward_is_noswitch_plus_relative():
         parts = infos["mixed"]["reward_parts"]
         assert np.isclose(parts["noswitch"], rs["noswitch"], atol=1e-9)
         assert np.isclose(parts["relative"], rs["relative"], atol=1e-9)
-        assert np.isclose(
-            parts["noswitch"] + parts["relative"], rs["mixed"], atol=1e-9
-        )
+        assert np.isclose(parts["noswitch"] + parts["relative"], rs["mixed"], atol=1e-9)
         # single-baseline modes carry no reward_parts.
         assert "reward_parts" not in infos["noswitch"]
         saw_step = True
@@ -344,10 +347,14 @@ def test_aocc_is_default_and_bounded():
     of two AOCC scores, each in [0,1], so it stays in [-1, 1]. Driving with the
     baseline action still gives ~0 (translated run == baseline run)."""
     env = TranslationEnv(
-        "PSO", "CMAES",
+        "PSO",
+        "CMAES",
         build_problem_ids({1, 2}, dims=[2], instances=[1]),
-        IOHSuite(), fe_multiplier=300, n_individuals=12,
-        reward_mode="relative", seed=5,
+        IOHSuite(),
+        fe_multiplier=300,
+        n_individuals=12,
+        reward_mode="relative",
+        seed=5,
     )
     assert env.reward_measure == "aocc"
     assert env.spec()["reward_measure"] == "aocc"
@@ -371,64 +378,6 @@ def test_aocc_rewards_faster_convergence_over_endpoint():
     assert np.isclose(
         _term(fast, prev_best, 10.0, "endpoint"), _term(slow, prev_best, 10.0, "endpoint")
     )
-
-
-def _env_ela(seed=0, **kw):
-    pids = build_problem_ids({1, 2}, dims=[5], instances=[1])
-    return TranslationEnv(
-        "PSO",
-        "CMAES",
-        pids,
-        IOHSuite(),
-        fe_multiplier=400,
-        n_individuals=12,
-        reward_mode="relative",
-        use_ela=True,
-        seed=seed,
-        **kw,
-    )
-
-
-def test_ela_features_appended_to_context():
-    """use_ela widens the critic context by ELA_DIM and populates those
-    channels (nonzero) once the gathered sample is large enough."""
-    from algorithm_translation.suite.ela import ELA_DIM
-
-    env = _env_ela()
-    assert env.context_dim == 2 + ELA_DIM
-    assert env.spec()["use_ela"] is True
-
-    obs, _ = env.reset()
-    ctx = obs["context"]
-    assert ctx.shape == (2 + ELA_DIM,)
-    # The probe + warmup give well over MIN_SAMPLE points, so the landscape is
-    # characterizable: the ELA block is not the all-zero fallback.
-    assert np.count_nonzero(ctx[2:]) > 0
-    assert np.all(np.isfinite(ctx))
-
-
-def test_ela_skipped_on_terminal_observation():
-    """The terminal observation is never acted on, so its (expensive) ELA
-    block is skipped (left zero) while progress channels stay valid."""
-    from algorithm_translation.suite.ela import ELA_DIM
-
-    env = _env_ela()
-    obs, _ = env.reset()
-    obs, _r, term, _trunc, _ = env.step(_lossy_action(obs))
-    assert term
-    assert obs["context"].shape == (2 + ELA_DIM,)
-    assert np.all(obs["context"][2:] == 0.0)
-    assert np.all(np.isfinite(obs["context"]))
-
-
-def test_ela_combines_with_scale_feature():
-    """scale_feature and use_ela stack: context = progress(2) + scale(1) + ELA."""
-    from algorithm_translation.suite.ela import ELA_DIM
-
-    env = _env_ela(scale_feature=True)
-    assert env.context_dim == 3 + ELA_DIM
-    obs, _ = env.reset()
-    assert obs["context"].shape == (3 + ELA_DIM,)
 
 
 def test_normalize_reward_modes_parsing_and_validation():
