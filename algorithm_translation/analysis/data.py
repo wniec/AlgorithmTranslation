@@ -168,6 +168,7 @@ def load_wandb_run(run_path: str, label: str | None = None) -> Run:
     """A run's full history from W&B (``entity/project/run_id``); needs the
     credentials in ``.env``."""
     import wandb
+
     from algorithm_translation import tracking  # noqa: F401  (loads .env)
 
     run = wandb.Api().run(run_path)
