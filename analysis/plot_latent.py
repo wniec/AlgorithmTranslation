@@ -206,11 +206,18 @@ def fig_latent(df, trajs, g_train, out_dir):
             if a != b
         ]
         warp = df.warp_dg.dropna().to_numpy()
-        top = float(max(np.max(base), np.max(warp)))
-        bins = {"start": 0.0, "end": top, "size": top / 40 or 1.0}  # shared, so comparable
+        # Warp Δg (~1e-3) and the between-problem baseline (~1e0) differ by orders
+        # of magnitude, so bin in log10 space -- shared bins keep the two
+        # distributions comparable instead of collapsing the warp into one spike.
+        lbase = np.log10(np.clip(base, 1e-6, None))
+        lwarp = np.log10(np.clip(warp, 1e-6, None))
+        lo = float(min(lbase.min(), lwarp.min()))
+        hi = float(max(lbase.max(), lwarp.max()))
+        pad = (hi - lo) * 0.05 or 0.1
+        bins = {"start": lo - pad, "end": hi + pad, "size": (hi - lo + 2 * pad) / 40 or 1.0}
         for label, vals, color in (
-            ("between-problem", base, NEUTRAL),
-            ("monotone warp", warp, COLORS["translated"]),
+            ("between-problem", lbase, NEUTRAL),
+            ("monotone warp", lwarp, COLORS["translated"]),
         ):
             fig.add_trace(
                 go.Histogram(
@@ -221,12 +228,12 @@ def fig_latent(df, trajs, g_train, out_dir):
                     name=label,
                     marker={"color": color, "line": {"color": SURFACE, "width": 1}},
                     opacity=0.65,
-                    hovertemplate=f"{label}<br>shift %{{x}}<br>density %{{y:.2f}}<extra></extra>",
+                    hovertemplate=f"{label}<br>log10 %{{x:.2f}}<br>%{{y:.2f}}<extra></extra>",
                 ),
                 row=2,
                 col=1,
             )
-        fig.update_xaxes(title_text="relative ‖Δg‖", row=2, col=1)
+        fig.update_xaxes(title_text="relative ‖Δg‖ (log10)", row=2, col=1)
         fig.update_yaxes(title_text="density", row=2, col=1)
 
     # (4) linear-probe decodability.
