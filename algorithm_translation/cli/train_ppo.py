@@ -175,7 +175,7 @@ def main(argv: list[str] | None = None, prog: str | None = None):
             ckpt["obs_rms"] = ppo_log.obs_rms.state_dict()
         return ckpt
 
-    logger = build_logger(args, "ppo")
+    logger = build_logger(args, "ppo", out)
     checkpointer = Checkpointer(
         args, out, make_ckpt, ac.translator, test_ids, logger, train_ids=train_ids
     )

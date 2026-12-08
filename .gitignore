@@ -18,3 +18,4 @@ wandb/
 *.pt
 *.pkl
 analysis/out
+/results/

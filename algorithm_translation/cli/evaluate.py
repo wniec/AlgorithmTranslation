@@ -11,16 +11,27 @@ hand-offs (see ``algorithm_translation.evaluation.heldout``):
 * **cold**       — a fresh target that ignores the source.
 
 Reports the best objective value each hand-off reaches. Success = translated is
-at least as good as lossy on average.
+at least as good as lossy on average. With ``--save results/run.csv`` every
+episode (one row per problem x seed x direction) is also written to a CSV that
+``uv run analyze --eval results/run.csv`` turns into figures and tables.
 """
 
 from __future__ import annotations
 
+import os
+
 import numpy as np
+import pandas as pd
 
 from algorithm_translation.cli import ALGO_CHOICES, make_parser, population_sizes
 from algorithm_translation.cli.scenario import add_scenario_args, resolve_test_ids
-from algorithm_translation.evaluation.heldout import HANDOFFS, evaluate_heldout, heldout_metrics
+from algorithm_translation.evaluation.heldout import (
+    HANDOFFS,
+    evaluate_heldout,
+    function_label,
+    heldout_metrics,
+)
+from algorithm_translation.suite import problem_dim
 from algorithm_translation.train_loop import (
     load_checkpoint_split,
     load_translator,
@@ -56,6 +67,23 @@ def summarize(rows, source, target):
             )
 
 
+def rows_frame(rows_by_direction, model: str) -> pd.DataFrame:
+    """All episodes as one table: the ``evaluate_problem`` row fields plus
+    ``source``, ``target``, ``model``, ``function`` (fNN / mix) and ``dim``."""
+    frames = []
+    for (source, target), rows in rows_by_direction.items():
+        if not rows:
+            continue
+        df = pd.DataFrame(rows)
+        df.insert(0, "target", target)
+        df.insert(0, "source", source)
+        df["model"] = model
+        df["function"] = [function_label(p) for p in df["problem_id"]]
+        df["dim"] = [problem_dim(p) for p in df["problem_id"]]
+        frames.append(df)
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+
+
 def parse_args():
     p = make_parser(description=__doc__)
     p.add_argument("algo_a", choices=ALGO_CHOICES)
@@ -78,6 +106,19 @@ def parse_args():
         default=None,
         help="switch-point warp, as the trainer's --switch-cdb. Default: the "
         "value stored in the checkpoint (1.0 if it has none)",
+    )
+    p.add_argument(
+        "--reps",
+        type=int,
+        default=1,
+        help="optimizer seeds each episode is re-run with (same problem and "
+        "switch point); all runs are reported and saved",
+    )
+    p.add_argument(
+        "--save",
+        default=None,
+        metavar="CSV",
+        help="write every episode to this CSV, the input of `uv run analyze --eval`",
     )
     p.add_argument("--seed", type=int, default=123)
     p.add_argument("--device", default="cpu")
@@ -108,9 +149,15 @@ def main():
         max_problems=args.max_problems,
         progress=True,
         switch_cdb=switch_cdb,
+        seed_reps=args.reps,
     )
     for (source, target), r in rows.items():
         summarize(r, source, target)
+    if args.save:
+        os.makedirs(os.path.dirname(args.save) or ".", exist_ok=True)
+        df = rows_frame(rows, str(model))
+        df.to_csv(args.save, index=False)
+        print(f"\nsaved {len(df)} episodes to {args.save}")
 
 
 if __name__ == "__main__":

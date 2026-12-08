@@ -10,11 +10,16 @@ Usage::
     logger.log({"loss": 0.1}, step=epoch)
     logger.finish()
 
-When ``enabled`` is False every method is a no-op, so call sites stay clean.
+When ``enabled`` is False every W&B call is a no-op, so call sites stay clean.
+With ``metrics_path`` every ``log`` call is also appended to that file as one
+JSON line (independent of W&B; its first line holds ``{"_config": ...}``), which
+is what ``uv run analyze`` reads.
 """
 
 from __future__ import annotations
 
+import json
+import math
 import os
 
 try:  # loading .env is best-effort; absence of python-dotenv must not break runs
@@ -37,9 +42,15 @@ class WandbLogger:
         group: str | None = None,
         config: dict | None = None,
         x_axis: str = "step",
+        metrics_path: str | None = None,
     ):
         self.run = None
         self.x_axis = x_axis
+        self._file = None
+        if metrics_path:
+            os.makedirs(os.path.dirname(metrics_path) or ".", exist_ok=True)
+            self._file = open(metrics_path, "w", encoding="utf-8")  # noqa: SIM115
+            self._write({"_config": config or {}})
         if not enabled:
             return
         import wandb  # lazy: only required when --wandb is passed
@@ -58,7 +69,16 @@ class WandbLogger:
         wandb.define_metric(x_axis)
         wandb.define_metric("*", step_metric=x_axis)
 
+    def _write(self, record: dict) -> None:
+        self._file.write(json.dumps(record, default=_jsonable) + "\n")
+        self._file.flush()
+
     def log(self, metrics: dict, step: int | None = None) -> None:
+        if self._file is not None:
+            rec = {k: _finite_or_none(v) for k, v in metrics.items()}
+            if step is not None:
+                rec.setdefault(self.x_axis, step)
+            self._write(rec)
         if self.run is None:
             return
         import wandb
@@ -71,8 +91,26 @@ class WandbLogger:
         wandb.log(payload)
 
     def finish(self) -> None:
+        if self._file is not None:
+            self._file.close()
+            self._file = None
         if self.run is not None:
             import wandb
 
             wandb.finish()
             self.run = None
+
+
+def _jsonable(v):
+    """Fallback JSON encoding: numpy/torch scalars as numbers, else str."""
+    try:
+        return _finite_or_none(float(v))
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def _finite_or_none(v):
+    """JSON has no NaN/inf: store them as null."""
+    if isinstance(v, float) and not math.isfinite(v):
+        return None
+    return v

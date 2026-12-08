@@ -165,7 +165,7 @@ def main(argv: list[str] | None = None, prog: str | None = None):
             "trainer": "grpo",
         }
 
-    logger = build_logger(args, "grpo")
+    logger = build_logger(args, "grpo", out)
     checkpointer = Checkpointer(
         args, out, make_ckpt, ac.translator, test_ids, logger, train_ids=train_ids
     )

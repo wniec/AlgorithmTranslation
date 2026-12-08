@@ -14,12 +14,14 @@ dependencies = [
     "wandb>=0.27.2",
     "python-dotenv>=1.2.2",
     "pandas>=2.0.3",
+    "matplotlib>=3.7",
 ]
 
 [project.scripts]
 train = "algorithm_translation.cli.train:main"
 eval = "algorithm_translation.cli.evaluate:main"
 eval-switch = "algorithm_translation.cli.evaluate_switcher:main"
+analyze = "algorithm_translation.cli.analyze:main"
 
 [tool.ruff]
 line-length = 100

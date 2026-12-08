@@ -282,6 +282,46 @@ the best objective reached by each:
 
 Success = translated ≥ lossy on average.
 
+Add `--save results/<name>.csv` to keep every episode (one row per problem ×
+seed × direction) for `uv run analyze`, and `--reps K` to re-run each episode
+with K optimizer seeds.
+
+## Analyze (figures and tables)
+
+```bash
+# training run(s): pass the --out path the trainer used
+uv run analyze models/MADDE_CMAES_grpo.pt
+# held-out episodes saved by eval
+uv run eval MADDE CMAES --model models/MADDE_CMAES_grpo.pt --reps 4 --save results/madde_cmaes.csv
+uv run analyze --eval results/madde_cmaes.csv
+# everything at once, several runs overlaid, custom names
+uv run analyze models/a.pt models/b.pt --label rank4 --label rank8 \
+    --eval results/a.csv --eval results/b.csv --out-dir analysis/rank --format pdf
+# a run that exists only in W&B (needs WANDB_API_KEY in .env)
+uv run analyze --wandb ENTITY/PROJECT/RUN_ID
+```
+
+What it needs on disk:
+
+- **for a training run**: `<stem>.metrics.jsonl` next to the checkpoint. Every
+  trainer writes it (with or without `--wandb`), so copy it back from the
+  cluster together with the `.pt`. For older runs without it, the autosaves
+  `<stem>_upd#####.pt` are enough for the checkpoint-eval figures (each
+  stores its held-out scores); the training curves then come only from `--wandb`;
+- **for episodes**: the CSV written by `uv run eval --save`.
+
+Output, in `--out-dir` (default `analysis/out`, git-ignored):
+
+| file | shows |
+|---|---|
+| `training.png` | reward, within-group reward std, policy std, KL, clip fraction, epochs per update (raw and `--smooth`-update rolling mean) |
+| `eval_curves.png` | checkpoint evals over training: gain over the prior, win rates, precision; held-out solid, held-in (`--eval-train-problems`) dashed |
+| `by_function_<run>_<split>.png` | gain over the prior per BBOB function × checkpoint |
+| `episodes_gain.png` | per function: every episode's AOCC gain over the prior, mean and 95% CI (over problems) |
+| `episodes_outcomes.png` | win / tie / loss shares against the prior, lossy and cold hand-offs |
+| `episodes_precision.png` | final log10 precision of each hand-off |
+| `summary.md`, `runs.csv`, `episodes.csv` | the numbers: last and best checkpoint per run, per-function episode statistics |
+
 ## Layout
 
 ```

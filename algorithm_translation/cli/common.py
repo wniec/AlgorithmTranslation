@@ -223,8 +223,16 @@ def build_envs(args, train_ids: list[str]) -> list[TranslationEnv]:
     return envs
 
 
-def build_logger(args, trainer: str) -> WandbLogger:
+def metrics_path(out: str) -> str:
+    """Where a run with checkpoint ``out`` writes its per-update metrics."""
+    return os.path.splitext(out)[0] + ".metrics.jsonl"
+
+
+def build_logger(args, trainer: str, out: str | None = None) -> WandbLogger:
+    """W&B logger (with ``--wandb``) that also writes every logged metric to
+    ``metrics_path(out)``, the local history ``uv run analyze`` reads."""
     return WandbLogger(
+        metrics_path=metrics_path(out) if out else None,
         enabled=args.wandb,
         project=args.wandb_project,
         run_name=args.wandb_run_name or f"{trainer}_{args.algo_a}_{args.algo_b}",

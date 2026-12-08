@@ -1,0 +1,116 @@
+"""uv run analyze: metric logging, loaders, summaries and the CLI end to end."""
+
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+import torch
+
+from algorithm_translation.analysis.data import (
+    episode_summary,
+    load_episodes,
+    load_run,
+    run_summary,
+    split_records,
+)
+from algorithm_translation.cli import analyze
+from algorithm_translation.tracking import WandbLogger
+
+
+def _train_rec(u, ret):
+    return {"update": u, "mean_return": ret, "group_reward_std": 0.1, "approx_kl": 0.01}
+
+
+def _eval_rec(u, rel, split="eval"):
+    return {
+        "update": u,
+        f"{split}/A_to_B/reward/relative": rel,
+        f"{split}/A_to_B/win_rate/aocc_vs_prior": 0.5 + rel,
+        f"{split}/A_to_B/by_fn/f02/reward/relative": rel,
+        "eval/seconds": 3.0,
+    }
+
+
+def test_logger_writes_jsonl_without_wandb(tmp_path):
+    path = tmp_path / "run.metrics.jsonl"
+    log = WandbLogger(enabled=False, config={"lr": 1e-4}, x_axis="update",
+                      metrics_path=str(path))
+    log.log({"mean_return": np.float32(0.5), "approx_kl": float("nan")}, step=0)
+    log.finish()
+    lines = [json.loads(x) for x in path.read_text().splitlines()]
+    assert lines[0] == {"_config": {"lr": 1e-4}}
+    assert lines[1] == {"mean_return": 0.5, "approx_kl": None, "update": 0}
+
+
+def test_split_records_shifts_to_updates_completed():
+    hist, evals = split_records([_train_rec(0, 0.1), _train_rec(1, 0.2), _eval_rec(1, 0.03)])
+    assert hist["update"].tolist() == [1, 2]
+    assert set(evals["update"]) == {2}
+    assert set(evals["split"]) == {"held-out"}
+    assert set(evals["direction"]) == {"A_to_B"}
+    assert "seconds" not in set(evals["metric"])  # eval/seconds is not a metric row
+    assert "by_fn/f02/reward/relative" in set(evals["metric"])
+
+
+def test_load_run_prefers_jsonl_and_falls_back_to_checkpoints(tmp_path):
+    stem = tmp_path / "m"
+    recs = [{"_config": {}}, _train_rec(0, 0.1), _train_rec(1, 0.3), _eval_rec(1, 0.02),
+            _eval_rec(1, -0.01, "eval_train")]
+    (tmp_path / "m.metrics.jsonl").write_text("\n".join(json.dumps(r) for r in recs))
+    run = load_run(str(stem) + ".pt")
+    assert run.label == "m" and len(run.history) == 2
+    assert set(run.evals["split"]) == {"held-out", "held-in"}
+
+    old = tmp_path / "old"
+    old.mkdir()
+    for upd, rel in ((10, 0.01), (20, 0.04)):
+        ev = {k: v for k, v in _eval_rec(upd - 1, rel).items() if k != "update"}
+        torch.save({"eval": {"update": upd, **ev}}, old / f"o_upd{upd:05d}.pt")
+    run = load_run(str(old / "o.pt"))
+    assert run.history.empty
+    rs = run_summary([run])
+    assert rs.loc[0, "best update"] == 20 and rs.loc[0, "checkpoints"] == 2
+
+    with pytest.raises(FileNotFoundError):
+        load_run(str(tmp_path / "missing.pt"))
+
+
+def _episodes(path, diffs_by_problem):
+    rows = []
+    for pid, diffs in diffs_by_problem.items():
+        for d in diffs:
+            rows.append({"source": "A", "target": "B", "problem_id": pid, "function": pid[5:8],
+                         "aocc_translated": 0.5 + d, "aocc_prior": 0.5, "aocc_lossy": 0.4,
+                         "aocc_cold": 0.3, "best_translated": 1.0, "best_prior": 1.0,
+                         "best_lossy": 1.0, "best_cold": 1.0, "optimum": 0.0})
+    pd.DataFrame(rows).to_csv(path, index=False)
+
+
+def test_episode_summary_counts_ties_half_and_clusters_by_problem(tmp_path):
+    path = tmp_path / "e.csv"
+    _episodes(path, {"bbob_f02_1": [0.1, 0.1], "bbob_f02_2": [0.0, -0.1]})
+    s = episode_summary(load_episodes([str(path)]))
+    row = s[s["function"] == "all"].iloc[0]
+    assert row["episodes"] == 4 and row["problems"] == 2
+    assert row["win_rate_vs_prior"] == pytest.approx((2 + 0.5) / 4)
+    assert row["tie_rate_vs_prior"] == pytest.approx(0.25)
+    per_problem = np.array([0.1, -0.05])
+    assert row["ci95"] == pytest.approx(1.96 * per_problem.std(ddof=1) / np.sqrt(2))
+
+
+def test_cli_writes_figures_and_summary(tmp_path):
+    recs = [{"_config": {}}] + [_train_rec(u, 0.01 * u) for u in range(6)]
+    recs += [_eval_rec(u, 0.01 * u) for u in (1, 3, 5)]
+    (tmp_path / "m.metrics.jsonl").write_text("\n".join(json.dumps(r) for r in recs))
+    ev = tmp_path / "e.csv"
+    _episodes(ev, {"bbob_f02_1": [0.1, 0.05], "bbob_f15_1": [-0.1, 0.0]})
+    out = tmp_path / "out"
+    analyze.main([str(tmp_path / "m.pt"), "--eval", str(ev), "--eval", str(ev),
+                  "--out-dir", str(out), "--smooth", "2"])
+    names = {p.name for p in out.iterdir()}
+    assert {"training.png", "eval_curves.png", "by_function_m_held-out.png",
+            "episodes_gain.png", "episodes_outcomes.png", "episodes_precision.png",
+            "summary.md", "runs.csv", "episodes.csv"} <= names
+    labels = set(pd.read_csv(out / "episodes.csv")["label"])
+    assert labels == {"e", "e#2"}  # the same file twice is not merged
