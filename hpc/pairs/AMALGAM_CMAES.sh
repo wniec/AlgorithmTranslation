@@ -7,12 +7,11 @@ set -euo pipefail
 ALGO1=AMALGAM ALGO2=CMAES
 
 PAIR_ARGS=(
-  # AMaLGaM samples 17 + 3 D^1.5 points per generation (111 at D=10, 285 at D=20):
-  # the core's early switch (cdb 14) lands within its first few generations,
-  # before its covariance memory and anticipated mean shift have adapted.
+  # CMA-ES's prior is AMaLGaM's own distribution (mean, c_mult * cov;
+  # models/prior/source.py). AMaLGaM samples 17 + 3 D^1.5 points per generation
+  # (111 at D=10, 285 at D=20): the core's early switch (cdb 14) lands within its
+  # first few generations, before that covariance has adapted. Switch later.
   --switch-cdb 4
-  # Same reason as CMAES -> AMALGAM: transfer a nearly full-rank covariance.
-  --cov-rank 8
 )
 GRPO_PAIR_ARGS=()
 PPO_PAIR_ARGS=()

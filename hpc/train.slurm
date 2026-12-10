@@ -59,7 +59,7 @@ COMMON_ARGS=(
   --reward-mode relative --cov-rank 4 --rubber-ruler-fraction 0.5
   --lr 3e-5 --std-lr-mult 5 --log-std-init -1.5
   --zero-mean-init --mixture-fraction 0.9
-  --save-every 10 --eval-max-problems 60 --eval-reps 2 --eval-train-problems 24
+  --save-every 10 --eval-max-problems 60 --eval-reps 2
 )
 # Options for one trainer only (see `uv run train --ppo --help` / `uv run train --grpo --help`).
 PPO_ARGS=()

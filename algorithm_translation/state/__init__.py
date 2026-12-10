@@ -11,9 +11,11 @@ from algorithm_translation.state.schema import (
     SHARED_FIELDS,
     Constraint,
     Field,
+    Role,
     StateSpec,
     Struct,
     get_spec,
+    has_covariance,
 )
 
 __all__ = [
@@ -21,12 +23,14 @@ __all__ = [
     "CanonicalState",
     "Constraint",
     "Field",
+    "Role",
     "StateSpec",
     "Struct",
     "augment_native",
     "collate",
     "from_canonical",
     "get_spec",
+    "has_covariance",
     "has_full_state",
     "to_canonical",
     "warm_start_optimizer",

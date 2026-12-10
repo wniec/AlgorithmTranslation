@@ -3,6 +3,9 @@
 Some targets can build a sensible state from the handed-over population alone:
 a CMA-ES search distribution (``cmaes``), BOBYQA's own quadratic model fit
 (``bobyqa``, also used for L-BFGS, whose memory represents the same model).
+When both the source and the target keep a search covariance (a
+``Role.COVARIANCE`` field: CMA-ES, AMaLGaM), the prior takes the source's own
+distribution instead of an estimate from the points (``source``).
 For those, the decoder head predicts only a residual around the computed prior,
 and a zero action reproduces it exactly. That makes the prior both the starting
 point of training and the ``relative`` reward's baseline.
@@ -49,6 +52,7 @@ from algorithm_translation.models.prior.cmaes import (
     prior_distribution,
 )
 from algorithm_translation.models.prior.eda import amalgam_from_action, umda_from_action
+from algorithm_translation.models.prior.source import source_distribution
 from algorithm_translation.state.canonical import (
     CanonicalState,
     collate,
@@ -67,6 +71,7 @@ __all__ = [
     "has_prior",
     "prior_distribution",
     "prior_native",
+    "source_distribution",
     "target_population",
 ]
 

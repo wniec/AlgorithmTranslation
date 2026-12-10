@@ -44,12 +44,25 @@ class Constraint(Enum):
     POSITIVE = "positive"
 
 
+class Role(Enum):
+    """What a specific field means, independently of the optimizer it belongs to.
+
+    Priors read fields by role rather than by optimizer, so any source and target
+    that both declare a search covariance share it (``models/prior/source.py``).
+    """
+
+    MEAN = "mean"  # (D,) centre of the search distribution
+    COVARIANCE = "covariance"  # (D, D) search covariance, in squared position units
+    COV_SCALE = "cov_scale"  # () multiplier: the distribution is N(mean, scale * cov)
+
+
 @dataclass(frozen=True)
 class Field:
     name: str  # canonical field name
     struct: Struct
     native_key: str  # key in the optimizer's warm-start / attribute dict
     constraint: Constraint = Constraint.FREE
+    role: Role | None = None
 
 
 @dataclass(frozen=True)
@@ -66,6 +79,13 @@ class StateSpec:
     @property
     def field_names(self) -> list[str]:
         return [f.name for f in self.specific]
+
+    def with_role(self, role: Role) -> Field | None:
+        """The specific field declared with ``role``, or None."""
+        for f in self.specific:
+            if f.role is role:
+                return f
+        return None
 
 
 # Shared fields are identical across all optimizers and carried verbatim.
@@ -104,8 +124,8 @@ PSO_SPEC = StateSpec(
 CMAES_SPEC = StateSpec(
     algo="CMAES",
     specific=(
-        Field("mean", Struct.PER_DIM, "mean"),
-        Field("sigma_cov", Struct.MATRIX, "cm"),
+        Field("mean", Struct.PER_DIM, "mean", role=Role.MEAN),
+        Field("sigma_cov", Struct.MATRIX, "cm", role=Role.COVARIANCE),
         Field("p_c", Struct.PER_DIM, "p_c"),
         Field("p_s", Struct.PER_DIM, "p_s"),
     ),
@@ -151,7 +171,7 @@ BOBYQA_SPEC = StateSpec(
 UMDA_SPEC = StateSpec(
     algo="UMDA",
     specific=(
-        Field("mean", Struct.PER_DIM, "mean"),
+        Field("mean", Struct.PER_DIM, "mean", role=Role.MEAN),
         Field("std", Struct.PER_DIM, "std", Constraint.POSITIVE),
     ),
 )
@@ -159,10 +179,10 @@ UMDA_SPEC = StateSpec(
 AMALGAM_SPEC = StateSpec(
     algo="AMALGAM",
     specific=(
-        Field("mean", Struct.PER_DIM, "mean"),
-        Field("cov", Struct.MATRIX, "cov"),
+        Field("mean", Struct.PER_DIM, "mean", role=Role.MEAN),
+        Field("cov", Struct.MATRIX, "cov", role=Role.COVARIANCE),
         Field("ams_shift", Struct.PER_DIM, "ams_shift"),
-        Field("c_mult", Struct.SCALAR, "c_mult", Constraint.POSITIVE),
+        Field("c_mult", Struct.SCALAR, "c_mult", Constraint.POSITIVE, role=Role.COV_SCALE),
     ),
 )
 
@@ -198,6 +218,11 @@ _SPECS: dict[str, StateSpec] = {
 def has_spec(algo: str) -> bool:
     """Whether ``algo`` has a ``StateSpec`` (i.e. can take part in translation)."""
     return algo in _SPECS
+
+
+def has_covariance(algo: str) -> bool:
+    """Whether ``algo`` keeps a full search covariance (a ``Role.COVARIANCE`` field)."""
+    return has_spec(algo) and get_spec(algo).with_role(Role.COVARIANCE) is not None
 
 
 def get_spec(algo: str) -> StateSpec:

@@ -69,6 +69,16 @@ rather than decoded from scratch (`algorithm_translation/models/prior/`):
   `ams_shift = 0` and `c_mult = 1`. Their residuals use two shift columns (mean
   + per-coordinate log-std for UMDA, which can therefore narrow a single
   coordinate; mean + anticipated mean shift for AMaLGaM).
+- **Source covariance:** when both the source and the target keep a full search
+  covariance, the target's prior is the source's own distribution, not an
+  estimate from the points. A field declares this with a role in its `StateSpec`
+  (`Role.MEAN`, `Role.COVARIANCE`, optional `Role.COV_SCALE`;
+  `models/prior/source.py`), so a new optimizer opts in by tagging its fields.
+  Currently that covers CMA-ES (`mean`, `σ²C`) and AMaLGaM (`mean`,
+  `c_mult · cov`). Into CMA-ES the covariance is blended only 1% with its
+  isotropic part; into AMaLGaM, `c_mult` restarts at 1 with the multiplier
+  folded into `cov`. UMDA keeps a diagonal, not a covariance matrix, so it
+  always uses the estimate.
 
 For CMA-ES and BOBYQA (L-BFGS: only the two log-scales), the decoder head only predicts a residual around the computed state: a
 per-coordinate shift (mean / gradient), a low-rank factor added to the
@@ -259,7 +269,8 @@ is directly comparable to the training reward under `--reward-mode relative`.
 (`tie_rate/*` reports them). The older `win_rate/translated_vs_*` compare final
 values only and count an exact tie as a loss, and the AOCC floor makes such
 ties common. `by_fn/fNN/{reward/relative,win_rate/aocc_vs_prior}` break both
-down per function. `--eval-train-problems N` also scores N pure BBOB
+down per function; these are not sent to W&B, only to `<stem>.metrics.jsonl`
+and the checkpoint, where `uv run analyze` reads them. `--eval-train-problems N` also scores N pure BBOB
 *training* problems (mixtures excluded) as `eval_train/*`. Comparing
 `eval_train/*` with `eval/*` isolates the generalization gap; comparing it with
 the training reward isolates the effect of sampled vs mean actions and of

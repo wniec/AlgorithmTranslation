@@ -13,7 +13,8 @@ Usage::
 When ``enabled`` is False every W&B call is a no-op, so call sites stay clean.
 With ``metrics_path`` every ``log`` call is also appended to that file as one
 JSON line (independent of W&B; its first line holds ``{"_config": ...}``), which
-is what ``uv run analyze`` reads.
+is what ``uv run analyze`` reads. Metrics passed as ``file_only`` go to that
+file but not to W&B (e.g. the many per-function breakdowns).
 """
 
 from __future__ import annotations
@@ -73,9 +74,9 @@ class WandbLogger:
         self._file.write(json.dumps(record, default=_jsonable) + "\n")
         self._file.flush()
 
-    def log(self, metrics: dict, step: int | None = None) -> None:
+    def log(self, metrics: dict, step: int | None = None, file_only: dict | None = None) -> None:
         if self._file is not None:
-            rec = {k: _finite_or_none(v) for k, v in metrics.items()}
+            rec = {k: _finite_or_none(v) for k, v in {**metrics, **(file_only or {})}.items()}
             if step is not None:
                 rec.setdefault(self.x_axis, step)
             self._write(rec)

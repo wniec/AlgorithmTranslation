@@ -8,6 +8,11 @@ direction of improvement. A swarm's personal bests are the preferred points
 (its memory of good positions); any other source uses its current population.
 Evolution paths start at zero, as on any fresh CMA-ES run.
 
+When the source keeps a search covariance of its own (AMaLGaM, or CMA-ES itself;
+``prior/source.py``), the prior is the source's distribution instead: its mean
+and covariance, blended only ``SOURCE_BLEND`` with the isotropic part, since an
+adapted covariance is full-rank already.
+
 This state is both the ``relative`` reward's baseline for switches into CMA-ES
 and the point the CMA-ES decoder head predicts residuals around, so a zero action
 reproduces the baseline exactly.
@@ -21,11 +26,15 @@ import torch
 from torch import Tensor
 
 from algorithm_translation.models.norm import NormContext
+from algorithm_translation.models.prior.source import source_distribution
 from algorithm_translation.state.canonical import CanonicalState
 
 # Share of the covariance replaced by its isotropic part: a small set of parents
 # gives a rank-deficient estimate, which CMA-ES could never search out of.
 PRIOR_BLEND = 0.1
+# The same blend for a covariance taken from the source. Kept above 0 so the
+# blend-logit action can still move it.
+SOURCE_BLEND = 0.01
 # Smallest search std, relative to the population's spread (for coincident points).
 _MIN_STD = 1e-4
 _MAX_LOG_SIGMA = 6.0
@@ -80,16 +89,25 @@ def cmaes_specific(
     * ``mean_shift`` (B, D): added to the mean, in units of ``tau``;
     * ``factor`` (B, D, R): adds ``tau**2 * factor factor^T`` to the covariance;
     * ``log_sigma`` (B,): multiplies the covariance by ``exp(2 * log_sigma)``;
-    * ``blend_logit`` (B,): shifts ``PRIOR_BLEND`` in logit space.
+    * ``blend_logit`` (B,): shifts the isotropic blend (``PRIOR_BLEND``, or
+      ``SOURCE_BLEND`` for a source covariance) in logit space.
 
     Leaving them all out gives the prior itself.
     """
-    mean, cov = prior_distribution(state)
+    src = source_distribution(state, "CMAES")
+    if src is None:
+        mean, cov = prior_distribution(state)
+        base_blend = PRIOR_BLEND
+    else:
+        src_mean, cov = src
+        mean = src_mean if src_mean is not None else prior_distribution(state)[0]
+        mean, cov = mean.to(state.positions.dtype), cov.to(state.positions.dtype)
+        base_blend = SOURCE_BLEND
     B, D = mean.shape
     tau2 = torch.diagonal(cov, dim1=-2, dim2=-1).mean(dim=-1)  # (B,)
     eye = torch.eye(D, device=cov.device, dtype=cov.dtype)
 
-    logit = math.log(PRIOR_BLEND / (1.0 - PRIOR_BLEND))
+    logit = math.log(base_blend / (1.0 - base_blend))
     if blend_logit is not None:
         logit = logit + blend_logit
     blend = torch.sigmoid(torch.as_tensor(logit, device=cov.device, dtype=cov.dtype))

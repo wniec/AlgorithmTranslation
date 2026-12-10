@@ -17,6 +17,12 @@ The decoder predicts residuals around it, and a zero action reproduces it:
   estimate's RMS std ``tau``; the factor adds ``tau**2 F F^T`` to the
   covariance, as for CMA-ES; scalars are a global log-scale of the covariance
   and ``log c_mult`` (1 in the estimate).
+
+When the source keeps a search covariance of its own (CMA-ES, or AMaLGaM itself;
+``prior/source.py``), AMaLGaM's prior is the source's distribution instead of the
+estimate: its mean and covariance (times its ``c_mult``, so ``c_mult`` restarts
+at 1 without changing what is sampled). UMDA keeps a diagonal, not a covariance
+matrix, so it always uses the estimate.
 """
 
 from __future__ import annotations
@@ -26,6 +32,7 @@ from torch import Tensor
 
 from algorithm_translation.models.norm import NormContext
 from algorithm_translation.models.prior.cmaes import _search_points
+from algorithm_translation.models.prior.source import source_distribution
 from algorithm_translation.optimizers.EDA import amalgam as _am
 from algorithm_translation.optimizers.EDA import umda as _um
 from algorithm_translation.state.canonical import CanonicalState
@@ -56,6 +63,20 @@ def umda_estimate(state: CanonicalState) -> tuple[Tensor, Tensor]:
 
 
 def amalgam_estimate(state: CanonicalState) -> tuple[Tensor, Tensor]:
+    """AMaLGaM's prior distribution on a batched state: mean (B, D), cov (B, D, D).
+    The source's own distribution when it has one (``source_distribution``),
+    else ``estimate_amalgam`` on the handed-over points."""
+    src = source_distribution(state, "AMALGAM")
+    if src is not None:
+        src_mean, cov = src
+        mean = src_mean if src_mean is not None else _point_estimate(state)[0]
+        dtype = state.positions.dtype
+        eye = torch.eye(cov.shape[-1], device=cov.device, dtype=dtype)
+        return mean.to(dtype), cov.to(dtype) + _am.MIN_VAR * eye
+    return _point_estimate(state)
+
+
+def _point_estimate(state: CanonicalState) -> tuple[Tensor, Tensor]:
     """``estimate_amalgam`` on a batched state: mean (B, D), cov (B, D, D)."""
     pts = _selected(state, _am.n_selected)
     B, k, D = pts.shape
