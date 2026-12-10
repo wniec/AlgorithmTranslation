@@ -1,24 +1,25 @@
 #!/bin/bash
 
 #SBATCH --job-name=algotrans
-#SBATCH --partition=<ADD>              # queue/partition, e.g. plgrid-gpu-a100 / gpu
-#SBATCH --account=<ADD>                # grant / project account to charge
+# --partition, --account and --mail-user are passed by hpc/submit.sh from .env.
+# Submit from the project root (hpc/submit.sh does): logs/ and models/ are relative to it.
 #SBATCH --nodes=1
 #SBATCH --ntasks=1                     # one training process; parallelism is via --n-workers, not MPI
-#SBATCH --cpus-per-task=32              # 30 rollout workers + main + headroom; keep >= (--n-workers + 1)
-#SBATCH --mem-per-cpu=4G
-#SBATCH --time=48:00:00                # 1000 updates; adjust to your measured s/upd (watch the tqdm bar)
+#SBATCH --cpus-per-task=48             # 46 rollout workers + main + headroom; keep >= (--n-workers + 1)
+#SBATCH --mem-per-cpu=2G
+#SBATCH --time=48:00:00                # 120 updates; adjust to your measured s/upd (watch the tqdm bar)
 #SBATCH --output=logs/%x-%j.out
 #SBATCH --error=logs/%x-%j.err
-#SBATCH --mail-type=BEGIN,END,FAIL           # optional: drop these two lines if your cluster has no mail
-#SBATCH --mail-user=<ADD>
 
 set -euo pipefail
 
 # --- what to train ------------------------------------------------------ #
 ALGO1="${1:-${ALGO1:-MADDE}}"         # first optimizer (algo_a)
-ALGO2="${2:-${ALGO2:-CMAES}}"       # second optimizer (algo_b)
+ALGO2="${2:-${ALGO2:-AMALGAM}}"     # second optimizer (algo_b)
 TRAINER="${3:-${TRAINER:-grpo}}"     # ppo | grpo
+# Anything after the third argument is appended to the train command; it comes
+# after the defaults below, so it overrides them (argparse keeps the last value).
+PAIR_ARGS=("${@:4}")
 
 case "${TRAINER,,}" in
   ppo)  TRAINER=ppo ;;
@@ -51,18 +52,18 @@ if [[ ! -f .env ]]; then
   echo "warning: no .env in $(pwd); W&B will use its own defaults/login" >&2
 fi
 
+# The core config; each runner in hpc/pairs/ adjusts it for its pair.
 COMMON_ARGS=(
-  --dims 2 3 5 10 --fe-multiplier 1000 --switch-cdb 14 --updates 1000
-  --n-workers 30 --reward-seeds 4 --ent-coef 1e-3
+  --dims 2 3 5 10 20 --fe-multiplier 1000 --switch-cdb 14 --updates 120
+  --n-workers 46 --reward-seeds 8 --ent-coef 1e-3
   --reward-mode relative --cov-rank 4 --rubber-ruler-fraction 0.5
-  --lr 1e-4 --std-lr-mult 5 --log-std-init -1.5
+  --lr 3e-5 --std-lr-mult 5 --log-std-init -1.5
   --zero-mean-init --mixture-fraction 0.9
+  --save-every 10 --eval-max-problems 60 --eval-reps 2 --eval-train-problems 24
 )
 # Options for one trainer only (see `uv run train --ppo --help` / `uv run train --grpo --help`).
 PPO_ARGS=()
-GRPO_ARGS=(--group-size 5 --groups-per-update 128
-           --epochs 8 --target-kl 0.05
-           )
+GRPO_ARGS=(--group-size 8 --groups-per-update 230 --epochs 2 --target-kl 0.05)
 
 if [[ "${TRAINER}" == ppo ]]; then
   EXTRA_ARGS=("${PPO_ARGS[@]}")
@@ -70,9 +71,10 @@ else
   EXTRA_ARGS=("${GRPO_ARGS[@]}")
 fi
 
-echo "run: ${RUN_NAME} | ${TRAIN_CMD[*]} ${ALGO1} ${ALGO2} | seed ${SEED}"
+echo "run: ${RUN_NAME} | ${TRAIN_CMD[*]} ${ALGO1} ${ALGO2} ${PAIR_ARGS[*]-} | seed ${SEED}"
 "${TRAIN_CMD[@]}" "${ALGO1}" "${ALGO2}" \
-  "${COMMON_ARGS[@]}" "${EXTRA_ARGS[@]}" \
+  "${COMMON_ARGS[@]}" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
+  ${PAIR_ARGS[@]+"${PAIR_ARGS[@]}"} \
   --seed "${SEED}" \
   --wandb --wandb-run-name "${RUN_NAME}" \
   --out "models/${RUN_NAME}.pt"

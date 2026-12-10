@@ -265,6 +265,23 @@ down per function. `--eval-train-problems N` also scores N pure BBOB
 the training reward isolates the effect of sampled vs mean actions and of
 mixtures.
 
+## Train on a Slurm cluster (`hpc/`)
+
+Set `SLURM_PARTITION_NAME`, `SLURM_ACCOUNT_NAME` and, optionally,
+`SLURM_MAIL_USER` in `.env` (see `.env.example`), then:
+
+```bash
+hpc/pairs/MADDE_CMAES.sh                  # one pair (GRPO, seed 42)
+hpc/pairs/MADDE_CMAES.sh --array=1-3      # seeds 1-3 as a job array
+TRAINER=ppo hpc/submit_all.sh             # every pair in hpc/pairs/
+hpc/submit.sh SPSO BOBYQA grpo --updates 200   # any pair, with train overrides
+```
+
+`hpc/train.slurm` holds the resources and the shared training options. Each pair
+runner overrides them for its pair (`PAIR_ARGS`, plus `GRPO_PAIR_ARGS` /
+`PPO_PAIR_ARGS` for trainer-only options), with the reason next to each. To add
+a pair, copy a runner in `hpc/pairs/`.
+
 ## Evaluate (the headline metric)
 
 ```bash

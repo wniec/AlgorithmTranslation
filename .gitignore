@@ -19,3 +19,4 @@ wandb/
 *.pkl
 analysis/out
 /results/
+logs/
