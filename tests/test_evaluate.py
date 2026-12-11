@@ -5,8 +5,11 @@ translated/lossy/cold comparison on a real BBOB problem.
 
 import math
 
+import pandas as pd
+import pytest
 import torch
 
+from algorithm_translation.cli import evaluate
 from algorithm_translation.evaluation.heldout import (
     evaluate_problem,
     heldout_metrics,
@@ -152,3 +155,24 @@ def test_aocc_win_rate_counts_ties_half_and_groups_by_function():
     assert math.isclose(m["by_fn/mix/reward/relative"], 0.4)
     # Final values tie exactly: the old strict win rate scores that as a loss.
     assert m["win_rate/translated_vs_prior"] == 0.0 and m["tie_rate/final_vs_prior"] == 1.0
+
+
+def test_eval_analyze_runs_every_analysis_on_the_same_episodes(tmp_path):
+    pytest.importorskip("plotly")
+    pair = _pair()
+    model = tmp_path / "m.pt"
+    torch.save({"state_dict": pair.state_dict(), **translator_meta(pair)}, model)
+    out = tmp_path / "out"
+    evaluate.main([
+        pair.algo_a, pair.algo_b, "--model", str(model), "-d", "2",
+        "--fe-multiplier", "100", "--n-individuals", "12", "--max-problems", "2",
+        "--analyze", str(out),
+    ])  # fmt: skip
+    for name in ("eval.csv", "episodes.csv", "episodes_gain.png", "summary.md"):
+        assert (out / name).exists()
+    for name in ("dynamics.html", "geometry.html", "latent.html", "summary.md"):
+        assert (out / "behaviour" / name).exists()
+    ev, beh = pd.read_csv(out / "eval.csv"), pd.read_csv(out / "behaviour" / "rows.csv")
+    assert list(ev.problem_id) == list(beh.problem_id)
+    for col in ("aocc_translated", "aocc_prior"):
+        assert ev[col].tolist() == pytest.approx(beh[col].tolist())

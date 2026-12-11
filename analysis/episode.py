@@ -217,7 +217,12 @@ def _fe_to_targets(gap: np.ndarray, frac: np.ndarray) -> dict:
 def collect(pair, args, test_ids, directions, switch_cdb):
     suite = IOHSuite()
     sizes = population_sizes(args)
-    ids = test_ids[: args.max_problems] if args.max_problems else test_ids
+    # Same problem order as evaluate_heldout, so the same (problem, switch point,
+    # seed) episodes as `uv run eval`, and a capped run samples every function.
+    ids = list(test_ids)
+    np.random.default_rng(args.seed).shuffle(ids)
+    if args.max_problems:
+        ids = ids[: args.max_problems]
     rows, trajs = [], []
     total = len(ids) * len(directions) * args.eval_reps
     done = 0

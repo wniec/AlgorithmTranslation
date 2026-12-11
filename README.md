@@ -310,6 +310,9 @@ the best objective reached by each:
 
 Success = translated ≥ lossy on average.
 
+It scores the whole test set by default; `--max-problems N` takes a random N of it
+(always the same N for a given `--seed`) for a quick check.
+
 Add `--save results/<name>.csv` to keep every episode (one row per problem ×
 seed × direction) for `uv run analyze`, and `--reps K` to re-run each episode
 with K optimizer seeds.
@@ -317,6 +320,9 @@ with K optimizer seeds.
 ## Analyze (figures and tables)
 
 ```bash
+# everything in one command: evaluate, analyze, and the behaviour analysis
+uv run --group analysis eval MADDE CMAES --model models/MADDE_CMAES_grpo.pt --fe-multiplier 1000 \
+    --reps 2 --analyze results/madde_cmaes
 # training run(s): pass the --out path the trainer used
 uv run analyze models/MADDE_CMAES_grpo.pt
 # held-out episodes saved by eval
@@ -349,6 +355,17 @@ Output, in `--out-dir` (default `analysis/out`, git-ignored):
 | `episodes_outcomes.png` | win / tie / loss shares against the prior, lossy and cold hand-offs |
 | `episodes_precision.png` | final log10 precision of each hand-off |
 | `summary.md`, `runs.csv`, `episodes.csv` | the numbers: last and best checkpoint per run, per-function episode statistics |
+
+`uv run eval --analyze DIR` writes the above to `DIR`, and to `DIR/behaviour` the
+output of `analysis/behaviour_analysis.py` on the same episodes (interactive HTML,
+plus PNG when Chrome is available: `uv run --group analysis plotly_get_chrome`):
+
+| file | shows |
+|---|---|
+| `dynamics.html` | convergence after the switch, speedup over the prior, function × dimension win rates |
+| `geometry.html` | the decoded CMA-ES state vs the prior: step scale, eigenvalues, orientation, mean offset, evolution paths (CMA-ES target only) |
+| `latent.html` | the encoder's latent: PCA, distance to the training states vs gain, invariance to value rescaling, linear probes |
+| `summary.md`, `rows.csv`, `g_held.npy`, `g_train.npy` | the numbers, one row per episode, and the latents |
 
 ## Layout
 
