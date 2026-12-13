@@ -30,6 +30,11 @@ TRAIN_CMD=(uv run train "--${TRAINER}")
 
 SEED="${SLURM_ARRAY_TASK_ID:-42}"
 RUN_NAME="${ALGO1}_${ALGO2}_${TRAINER}"
+# RUN_TAG (exported by the submitting shell, e.g. hpc/sweeps/) tells apart runs
+# of the same pair and trainer, so their checkpoints and W&B runs don't collide.
+if [[ -n "${RUN_TAG:-}" ]]; then
+  RUN_NAME="${RUN_NAME}_${RUN_TAG}"
+fi
 if [[ -n "${SLURM_ARRAY_TASK_ID:-}" ]]; then
   RUN_NAME="${RUN_NAME}_s${SEED}"
 fi

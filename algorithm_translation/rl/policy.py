@@ -31,9 +31,11 @@ from algorithm_translation.models.norm import NormContext
 from algorithm_translation.models.prior import target_population
 from algorithm_translation.models.translator import TranslatorPair
 from algorithm_translation.state.canonical import (
+    HISTORY_KEYS,
     CanonicalState,
     collate,
     from_canonical,
+    native_pool,
     resample_population,
     to_canonical,
 )
@@ -73,6 +75,7 @@ class ActorCritic(nn.Module):
         resample_seed: int | None = None,
         context_dim: int = CONTEXT_DIM,
         zero_mean_init: bool = False,
+        use_history: bool = False,
     ):
         super().__init__()
         self.context_dim = context_dim
@@ -80,7 +83,12 @@ class ActorCritic(nn.Module):
         # _assemble_native, so it's reproducible across runs given a seed.
         self._resample_rng = np.random.default_rng(resample_seed)
         self.translator = TranslatorPair(
-            algo_a, algo_b, hidden=hidden, n_layers=n_layers, cov_rank=cov_rank
+            algo_a,
+            algo_b,
+            hidden=hidden,
+            n_layers=n_layers,
+            cov_rank=cov_rank,
+            use_history=use_history,
         )
         if zero_mean_init:  # start exactly at the zero action (the prior, if any)
             self.translator.zero_mean_init()
@@ -90,7 +98,10 @@ class ActorCritic(nn.Module):
         # diverging value loss corrupt the actor; a separate encoder decouples
         # the two and keeps the value gradient off the actor.
         self.critic_encoders = nn.ModuleDict(
-            {a: StateEncoder(a, hidden, n_layers) for a in (algo_a, algo_b)}
+            {
+                a: StateEncoder(a, hidden, n_layers, use_history=use_history)
+                for a in (algo_a, algo_b)
+            }
         )
         self.critic = MLP([hidden + context_dim, hidden, 1])
         # Exploration std = a per-segment *base* (below) plus a per-dimension,
@@ -201,7 +212,11 @@ class ActorCritic(nn.Module):
     # ------------------------------------------------------------------ #
 
     def obs_to_state(self, obs: dict, device="cpu") -> CanonicalState:
-        return to_canonical(obs["source_algo"], obs["native"], device=device)
+        state = to_canonical(obs["source_algo"], obs["native"], device=device)
+        if not self.translator.use_history:  # not read: don't carry it in rollouts
+            for key in HISTORY_KEYS:
+                state.aux.pop(key, None)
+        return state
 
     @torch.no_grad()
     def act(self, obs: dict, device="cpu", deterministic: bool = False, context=None) -> Step:
@@ -223,7 +238,9 @@ class ActorCritic(nn.Module):
         log_prob = dist.log_prob(action).sum(-1)
         value = self._value(obs["source_algo"], batch, ctx, context.unsqueeze(0))
 
-        native = self._assemble_native(action, target, batch, ctx, obs.get("target_n"))
+        native = self._assemble_native(
+            action, target, batch, ctx, obs.get("target_n"), native_pool(obs["native"])
+        )
         return Step(
             # Keep the buffered state on CPU so a long rollout doesn't accumulate
             # GPU tensors; it is moved back to the device during the update.
@@ -256,7 +273,12 @@ class ActorCritic(nn.Module):
         steps = []
         for i in range(k):
             native = self._assemble_native(
-                actions[i : i + 1], target, batch, ctx, obs.get("target_n")
+                actions[i : i + 1],
+                target,
+                batch,
+                ctx,
+                obs.get("target_n"),
+                native_pool(obs["native"]),
             )
             steps.append(
                 Step(
@@ -305,11 +327,12 @@ class ActorCritic(nn.Module):
         return [p for n, p in self.named_parameters() if not n.startswith("critic")]
 
     def _assemble_native(
-        self, action: Tensor, target: str, batch, ctx, n_target: int | None = None
+        self, action: Tensor, target: str, batch, ctx, n_target: int | None = None, pool=None
     ) -> dict:
         # A target whose prior is fitted on its own population (BOBYQA) is
         # decoded on the resized population; the action is the same either way.
-        batch = target_population(target, batch, n_target, self._resample_rng)
+        # A larger population is filled from the source's hand-off ``pool``.
+        batch = target_population(target, batch, n_target, self._resample_rng, pool)
         specific = self.translator.decoders[target].build_state(action, ctx, batch)
         tgt_state = CanonicalState(
             algo=target,
@@ -324,7 +347,7 @@ class ActorCritic(nn.Module):
         # ratio computations independent of population resizing); only the
         # assembled warm-start payload is resized to the target's own N.
         if n_target is not None and n_target != tgt_state.n:
-            tgt_state = resample_population(tgt_state, n_target, self._resample_rng)
+            tgt_state = resample_population(tgt_state, n_target, self._resample_rng, pool)
         return from_canonical(tgt_state)
 
     # ------------------------------------------------------------------ #

@@ -77,16 +77,20 @@ rather than decoded from scratch (`algorithm_translation/models/prior/`):
   Currently that covers CMA-ES (`mean`, `σ²C`) and AMaLGaM (`mean`,
   `c_mult · cov`). Into CMA-ES the covariance is blended only 1% with its
   isotropic part; into AMaLGaM, `c_mult` restarts at 1 with the multiplier
-  folded into `cov`. UMDA keeps a diagonal, not a covariance matrix, so it
-  always uses the estimate.
+  folded into `cov`. UMDA keeps a diagonal (its `std` is tagged `Role.STD`),
+  so from such a source it takes the mean and the per-coordinate marginal
+  std, `sqrt(diag(cov))`; from any other source it uses the estimate.
 
 For CMA-ES and BOBYQA (L-BFGS: only the two log-scales), the decoder head only predicts a residual around the computed state: a
 per-coordinate shift (mean / gradient), a low-rank factor added to the
 matrix (`--cov-rank`; PSD `F Fᵀ` for the covariance, signed `F·diag(+1, −1, …)·Fᵀ`
 for the Hessian, which may be indefinite, so it needs rank ≥ 2 to remove
 curvature) and two global log-scale shifts (step size and blend /
-curvature scale and radius), i.e. `(1 + rank)·D + 2` numbers. A zero action
-reproduces the computed state.
+curvature scale and radius), i.e. `(1 + rank)·D + 2` numbers. For CMA-ES it
+also sets the two evolution paths, one more value per coordinate each: `p_s` in
+CMA-ES's whitened units and `p_c` in units of `C`'s per-coordinate std (both
+paths' stationary scales), so its action has `(3 + rank)·D + 2` numbers. A zero
+action reproduces the computed state, whose paths are zero.
 
 A `TranslatorPair` holds an encoder + decoder head per algorithm. Translating
 `A -> B` reuses A's population and only decodes B's specific fields. It is trained
@@ -98,6 +102,14 @@ The network is **set-equivariant**: permutation-invariant over particles
 over per-dimension tokens with a covariance-derived bias). One model spans all
 problem dimensions `D` and population sizes `N`. The covariance is decoded as
 `L Lᵀ + diag(d)`, PSD by construction.
+
+By default the encoder sees only the source's state at the switch: its current
+population, its own memory (archive, personal bests, covariance, ...) and the
+best point so far. With `--use-history` (both trainers) it also reads the best
+`10·D` points the source evaluated before the switch, as one more point set
+(coordinates and values, pooled like the archive). They are input only: the
+target still receives the current population. The option is stored in the
+checkpoint, so `uv run eval` picks it up.
 
 ## Install
 
@@ -152,11 +164,13 @@ Shared across both trainers:
   action is decoded onto the source's `N` and the assembled warm-start resized to
   the target's, so the action dimension stays a pure function of `(algo, D, N)`
   (BOBYQA, whose model is fitted to the points it receives, is decoded on the
-  resized population). Without a size for the target, a hand-off carries at most
-  the target's own default population (BOBYQA: `2D + 1`), keeping the best
-  points and never synthesizing any; with one, it is resized to exactly that.
-  Translated, prior and lossy hand-offs are sized the same way, in training and
-  in both evaluators.
+  resized population). Without a size for the target, a hand-off carries the
+  target's own default population (BOBYQA: `2D + 1`), never synthesizing points;
+  with one, it is resized to exactly that. A target population larger than the
+  source's is filled with the source's best evaluated points (the best `N` of its
+  population and evaluation history together); only an explicit size the
+  history cannot fill gets jittered copies. Translated, prior and lossy
+  hand-offs are sized the same way, in training and in both evaluators.
 - **Reward** (`--reward-mode`): every mode is `score(translated run) −
   score(baseline run)`. Each run's segment is scored by **AOCC** (area over the
   convergence curve, relative to the gap to the BBOB optimum at the switch), or

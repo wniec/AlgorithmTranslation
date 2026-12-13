@@ -21,8 +21,9 @@ The decoder predicts residuals around it, and a zero action reproduces it:
 When the source keeps a search covariance of its own (CMA-ES, or AMaLGaM itself;
 ``prior/source.py``), AMaLGaM's prior is the source's distribution instead of the
 estimate: its mean and covariance (times its ``c_mult``, so ``c_mult`` restarts
-at 1 without changing what is sampled). UMDA keeps a diagonal, not a covariance
-matrix, so it always uses the estimate.
+at 1 without changing what is sampled). UMDA keeps a diagonal instead, so from
+such a source its prior is the source's mean and per-coordinate marginal std,
+``sqrt(diag(cov))`` (``source_marginals``).
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from torch import Tensor
 
 from algorithm_translation.models.norm import NormContext
 from algorithm_translation.models.prior.cmaes import _search_points
-from algorithm_translation.models.prior.source import source_distribution
+from algorithm_translation.models.prior.source import source_distribution, source_marginals
 from algorithm_translation.optimizers.EDA import amalgam as _am
 from algorithm_translation.optimizers.EDA import umda as _um
 from algorithm_translation.state.canonical import CanonicalState
@@ -52,6 +53,19 @@ def _selected(state: CanonicalState, k_of) -> Tensor:
     k = k_of(N)
     idx = values.argsort(dim=1)[:, :k]
     return points.gather(1, idx.unsqueeze(-1).expand(B, k, D))
+
+
+def umda_prior(state: CanonicalState) -> tuple[Tensor, Tensor]:
+    """UMDA's prior distribution on a batched state: mean (B, D), std (B, D).
+    The source covariance's marginals when it has one (``source_marginals``),
+    else ``estimate_umda`` on the handed-over points."""
+    src = source_marginals(state, "UMDA")
+    if src is None:
+        return umda_estimate(state)
+    src_mean, std = src
+    mean = src_mean if src_mean is not None else umda_estimate(state)[0]
+    dtype = state.positions.dtype
+    return mean.to(dtype), std.to(dtype).clamp_min(_um.MIN_STD)
 
 
 def umda_estimate(state: CanonicalState) -> tuple[Tensor, Tensor]:
@@ -107,7 +121,7 @@ def umda_from_action(
     factor: Tensor | None,
     scalars: Tensor | None,
 ) -> dict[str, Tensor]:
-    mean, std = umda_estimate(state)
+    mean, std = umda_prior(state)
     d_mean, d_log_std = _shift_cols(shift, 2)
     if d_mean is not None:
         mean = mean + _MEAN_STEP * std * d_mean
@@ -152,4 +166,5 @@ __all__ = [
     "amalgam_from_action",
     "umda_estimate",
     "umda_from_action",
+    "umda_prior",
 ]

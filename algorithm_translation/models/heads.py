@@ -16,10 +16,10 @@ Consumes the shared latent ``z`` and the shared population being handed over
 Targets with a computed prior (``algorithm_translation/models/prior``: CMA-ES's
 search distribution, BOBYQA's quadratic model) are the exception: the state is
 computed from the handed-over points and the head only predicts a residual
-around it — a per-coordinate shift (D), a low-rank matrix factor (D x rank) and
-a few global log-scale shifts. The action is therefore
-``(1 + rank) * D + n_scalar`` numbers and a zero action reproduces the computed
-state exactly.
+around it — per-coordinate shifts (D x n_shift; CMA-ES: mean and both evolution
+paths), a low-rank matrix factor (D x rank) and a few global log-scale shifts.
+The action is therefore ``(n_shift + rank) * D + n_scalar`` numbers and a zero
+action reproduces the computed state exactly.
 
 The head also exposes an **action interface** for the RL trainer:
 ``action_mean`` returns the flat normalized coordinates an RL policy puts a
@@ -81,6 +81,19 @@ class StateDecoder(nn.Module):
             self.cov_head = CovFactorHead(hidden, rank=cov_rank)
 
         self._small_init()
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        """Load a checkpoint whose prior head had fewer shift columns (CMA-ES
+        before its evolution paths were decoded): the missing columns get zero
+        weights, so the old model still decodes them as zero."""
+        if self.prior is not None and self.prior.n_shift > 0:
+            for name in ("weight", "bias"):
+                key = f"{prefix}pd_head.{name}"
+                old = state_dict.get(key)
+                if old is not None and old.shape[0] < self.prior.n_shift:
+                    pad = old.new_zeros((self.prior.n_shift - old.shape[0], *old.shape[1:]))
+                    state_dict[key] = torch.cat([old, pad])
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     @property
     def _uses_factor(self) -> bool:

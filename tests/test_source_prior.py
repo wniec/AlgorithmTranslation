@@ -2,7 +2,9 @@
 
 When both the source and the target declare a ``Role.COVARIANCE`` field
 (CMA-ES, AMaLGaM), the target's prior is the source's distribution rather than
-an estimate from the handed-over points; every other pair keeps the estimate.
+an estimate from the handed-over points; a target with a diagonal distribution
+(``Role.STD``: UMDA) takes its per-coordinate marginals. Every other pair keeps
+the estimate.
 """
 
 import numpy as np
@@ -16,11 +18,13 @@ from algorithm_translation.models.prior import (
     prior_distribution,
     prior_native,
     source_distribution,
+    source_marginals,
 )
 from algorithm_translation.models.prior.cmaes import SOURCE_BLEND
+from algorithm_translation.models.prior.eda import umda_estimate
 from algorithm_translation.optimizers.EDA import amalgam as _am
 from algorithm_translation.optimizers.portfolio import PORTFOLIO
-from algorithm_translation.state import Role, get_spec, has_covariance
+from algorithm_translation.state import Role, get_spec, has_covariance, has_diagonal_std
 from algorithm_translation.state.canonical import CanonicalState, augment_native
 from algorithm_translation.suite import IOHSuite
 
@@ -76,6 +80,9 @@ def test_covariance_roles():
     assert get_spec("CMAES").with_role(Role.COVARIANCE).name == "sigma_cov"
     assert get_spec("AMALGAM").with_role(Role.COV_SCALE).name == "c_mult"
     assert get_spec("CMAES").with_role(Role.COV_SCALE) is None
+    assert has_diagonal_std("UMDA") and get_spec("UMDA").with_role(Role.STD).name == "std"
+    for algo in ("PSO", "CMAES", "AMALGAM", "MADDE", "BOBYQA", "LBFGS"):
+        assert not has_diagonal_std(algo)
 
 
 @pytest.mark.parametrize(
@@ -84,6 +91,14 @@ def test_covariance_roles():
 )
 def test_no_source_distribution_unless_both_have_a_covariance(source, target):
     assert source_distribution(_state(source), target) is None
+
+
+@pytest.mark.parametrize(
+    "source,target",
+    [("PSO", "UMDA"), ("UMDA", "UMDA"), ("CMAES", "AMALGAM"), ("CMAES", "BOBYQA")],
+)
+def test_no_source_marginals_unless_a_diagonal_target_and_a_covariance_source(source, target):
+    assert source_marginals(_state(source), target) is None
 
 
 # -- priors ------------------------------------------------------------------ #
@@ -111,6 +126,23 @@ def test_cmaes_prior_is_the_source_distribution(source):
     torch.testing.assert_close(got["sigma_cov"], want, rtol=1e-5, atol=1e-6)
 
 
+@pytest.mark.parametrize("source", ["CMAES", "AMALGAM"])
+def test_umda_prior_is_the_source_marginals(source):
+    s = _state(source)
+    got = computed_specific("UMDA", s, _ctx(s))
+    torch.testing.assert_close(got["mean"], s.specific["mean"])
+    want = torch.diagonal(_effective_cov(s), dim1=-2, dim2=-1).sqrt()
+    torch.testing.assert_close(got["std"], want)
+
+
+def test_umda_from_a_source_without_covariance_keeps_the_point_estimate():
+    s = _state("PSO")
+    got = computed_specific("UMDA", s, _ctx(s))
+    mean, std = umda_estimate(s)
+    torch.testing.assert_close(got["mean"], mean)
+    torch.testing.assert_close(got["std"], std)
+
+
 def test_sources_without_covariance_keep_the_point_estimate():
     s = _state("PSO")
     got = computed_specific("CMAES", s, _ctx(s))
@@ -121,7 +153,10 @@ def test_sources_without_covariance_keep_the_point_estimate():
     torch.testing.assert_close(got["sigma_cov"], want, rtol=1e-5, atol=1e-6)
 
 
-@pytest.mark.parametrize("source,target", [("CMAES", "AMALGAM"), ("AMALGAM", "CMAES")])
+@pytest.mark.parametrize(
+    "source,target",
+    [("CMAES", "AMALGAM"), ("AMALGAM", "CMAES"), ("CMAES", "UMDA"), ("AMALGAM", "UMDA")],
+)
 def test_zero_action_reproduces_the_source_distribution(source, target):
     pair = TranslatorPair(source, target).eval()
     s = _state(source)
@@ -166,4 +201,12 @@ def test_amalgam_to_cmaes_carries_the_search_covariance():
     tau2 = np.trace(cov) / 5
     want = (1 - SOURCE_BLEND) * cov + SOURCE_BLEND * tau2 * np.eye(5)
     np.testing.assert_allclose(sigma_cov, want, rtol=1e-4, atol=1e-10 * tau2)
+    np.testing.assert_allclose(out["mean"], native["mean"], rtol=1e-6)  # float32 canonical
+
+
+def test_cmaes_to_umda_carries_the_marginal_stds():
+    native = _run("CMAES", 600)
+    out = prior_native("CMAES", native, "UMDA")
+    want = native["sigma"] * np.sqrt(np.diag(native["cm"]))
+    np.testing.assert_allclose(out["std"], want, rtol=1e-5)
     np.testing.assert_allclose(out["mean"], native["mean"], rtol=1e-6)  # float32 canonical

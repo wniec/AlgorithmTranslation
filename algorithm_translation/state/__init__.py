@@ -16,6 +16,7 @@ from algorithm_translation.state.schema import (
     Struct,
     get_spec,
     has_covariance,
+    has_diagonal_std,
 )
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     "from_canonical",
     "get_spec",
     "has_covariance",
+    "has_diagonal_std",
     "has_full_state",
     "to_canonical",
     "warm_start_optimizer",

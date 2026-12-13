@@ -38,4 +38,5 @@ while [[ $# -gt 0 && "$1" == -* ]]; do
 done
 
 mkdir -p logs
-exec sbatch "${opts[@]}" ${sbatch_args[@]+"${sbatch_args[@]}"} hpc/train.slurm "$@"
+# SLURM_SCRIPT picks another job script (e.g. hpc/eval.slurm); default: training.
+exec sbatch "${opts[@]}" ${sbatch_args[@]+"${sbatch_args[@]}"} "${SLURM_SCRIPT:-hpc/train.slurm}" "$@"

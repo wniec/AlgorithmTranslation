@@ -54,6 +54,7 @@ def translator_meta(pair: TranslatorPair) -> dict:
         "hidden": enc.hidden,
         "n_layers": len(enc.attn),
         "cov_rank": dec.cov_rank,
+        "use_history": pair.use_history,
     }
 
 
@@ -70,6 +71,7 @@ def load_translator(path: str, device="cpu") -> TranslatorPair:
         hidden=ckpt.get("hidden", 64),
         n_layers=ckpt.get("n_layers", 2),
         cov_rank=ckpt.get("cov_rank", 4),
+        use_history=ckpt.get("use_history", False),
     )
     pair.load_state_dict(ckpt["state_dict"])
     pair.to(device)

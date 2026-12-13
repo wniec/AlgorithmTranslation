@@ -48,12 +48,14 @@ class Role(Enum):
     """What a specific field means, independently of the optimizer it belongs to.
 
     Priors read fields by role rather than by optimizer, so any source and target
-    that both declare a search covariance share it (``models/prior/source.py``).
+    that both declare a search covariance share it, and a target with a diagonal
+    distribution takes its diagonal (``models/prior/source.py``).
     """
 
     MEAN = "mean"  # (D,) centre of the search distribution
     COVARIANCE = "covariance"  # (D, D) search covariance, in squared position units
     COV_SCALE = "cov_scale"  # () multiplier: the distribution is N(mean, scale * cov)
+    STD = "std"  # (D,) per-coordinate std of a diagonal search distribution
 
 
 @dataclass(frozen=True)
@@ -172,7 +174,7 @@ UMDA_SPEC = StateSpec(
     algo="UMDA",
     specific=(
         Field("mean", Struct.PER_DIM, "mean", role=Role.MEAN),
-        Field("std", Struct.PER_DIM, "std", Constraint.POSITIVE),
+        Field("std", Struct.PER_DIM, "std", Constraint.POSITIVE, role=Role.STD),
     ),
 )
 
@@ -223,6 +225,12 @@ def has_spec(algo: str) -> bool:
 def has_covariance(algo: str) -> bool:
     """Whether ``algo`` keeps a full search covariance (a ``Role.COVARIANCE`` field)."""
     return has_spec(algo) and get_spec(algo).with_role(Role.COVARIANCE) is not None
+
+
+def has_diagonal_std(algo: str) -> bool:
+    """Whether ``algo``'s search distribution is diagonal, kept as a per-coordinate
+    std (a ``Role.STD`` field)."""
+    return has_spec(algo) and get_spec(algo).with_role(Role.STD) is not None
 
 
 def get_spec(algo: str) -> StateSpec:

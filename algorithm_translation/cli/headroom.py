@@ -57,6 +57,7 @@ def _build_policy(args):
     ac = ActorCritic(
         ckpt["algo_a"], ckpt["algo_b"], hidden=ckpt.get("hidden", 64),
         n_layers=ckpt.get("n_layers", 2), cov_rank=ckpt.get("cov_rank", 4),
+        use_history=ckpt.get("use_history", False),
     )
     sd = ckpt.get("actor_critic_state_dict")
     if sd is None:  # translator-only checkpoint: mean only, default noise
