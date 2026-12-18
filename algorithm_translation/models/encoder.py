@@ -22,7 +22,7 @@ from torch import Tensor, nn
 
 from algorithm_translation.models.layers import MLP, DimAttention, ParticlePool
 from algorithm_translation.models.norm import _CLIP, NormContext
-from algorithm_translation.state.canonical import CanonicalState
+from algorithm_translation.state.canonical import HISTORY_X, HISTORY_Y, CanonicalState
 from algorithm_translation.state.schema import Struct, get_spec
 
 
@@ -33,10 +33,18 @@ class Latent:
 
 
 class StateEncoder(nn.Module):
-    def __init__(self, algo: str, hidden: int = 64, n_layers: int = 2, n_heads: int = 4):
+    def __init__(
+        self,
+        algo: str,
+        hidden: int = 64,
+        n_layers: int = 2,
+        n_heads: int = 4,
+        use_history: bool = False,
+    ):
         super().__init__()
         self.algo = algo
         self.hidden = hidden
+        self.use_history = use_history
         spec = get_spec(algo)
 
         self.ppd_fields = [f for f in spec.specific if f.struct is Struct.PER_PARTICLE_PER_DIM]
@@ -53,6 +61,13 @@ class StateEncoder(nn.Module):
         if self.set_fields:
             self.set_cell_mlp = MLP([1, hidden, hidden], last_act=True)
             self.set_proj = nn.Linear(2 * hidden, hidden)
+
+        # Optional evaluation-history stream (``--use-history``): the best points
+        # the source evaluated, each cell (point, dim) seeing its coordinate and
+        # the point's value -> DeepSets pool -> per-dim features, like the archive.
+        if use_history:
+            self.hist_cell_mlp = MLP([2, hidden, hidden], last_act=True)
+            self.hist_proj = nn.Linear(2 * hidden, hidden)
 
         # per-cell input channels: positions + PPD specific (ppd) ;
         # values (pp, broadcast) ; best_x + PD specific (pd, broadcast)
@@ -101,6 +116,9 @@ class StateEncoder(nn.Module):
             acells = self.set_cell_mlp(pts_n.unsqueeze(-1))  # (B, M, D, H)
             tokens = tokens + self.set_proj(self.pool(acells))  # (B, D, H)
 
+        if self.use_history:
+            tokens = tokens + self._history_tokens(state, ctx)
+
         cov_bias = self._cov_bias(state, ctx, pos_n)
         for layer in self.attn:
             tokens = layer(tokens, cov_bias)
@@ -111,6 +129,18 @@ class StateEncoder(nn.Module):
         return Latent(dim_tokens=tokens, global_vec=global_vec)
 
     # ------------------------------------------------------------------ #
+
+    def _history_tokens(self, state: CanonicalState, ctx: NormContext) -> Tensor:
+        """Per-dim features (B, D, H) of the source's evaluation history."""
+        if HISTORY_X not in state.aux:
+            raise ValueError(
+                f"{self.algo} encoder uses the evaluation history, but the state has "
+                "none (build it with augment_native)"
+            )
+        hx = ctx.normalize(state.aux[HISTORY_X], Struct.POINT_SET, True)  # (B, K, D)
+        hy = ctx.normalize(state.aux[HISTORY_Y], Struct.PER_PARTICLE, False)  # (B, K)
+        cells = torch.cat([hx.unsqueeze(-1), hy[..., None, None].expand_as(hx.unsqueeze(-1))], -1)
+        return self.hist_proj(self.pool(self.hist_cell_mlp(cells)))
 
     def _cov_bias(self, state, ctx, pos_n: Tensor) -> Tensor:
         # Empirical covariance of normalized positions (B, D, D).

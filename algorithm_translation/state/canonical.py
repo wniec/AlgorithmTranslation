@@ -34,7 +34,8 @@ class CanonicalState:
     best_y: Tensor  # (...,)
     specific: dict[str, Tensor]
     # Side data that is neither translated nor serialized back to the optimizer
-    # (a swarm's ``pbest_y``, which ranks its personal bests).
+    # (a swarm's ``pbest_y``, which ranks its personal bests; the source's
+    # evaluation history, ``HISTORY_X`` / ``HISTORY_Y``).
     aux: dict[str, Tensor] = field(default_factory=dict)
 
     @property
@@ -73,6 +74,88 @@ class CanonicalState:
         )
 
 
+# The source's evaluation history (``augment_native``): the best
+# ``history_size(D)`` points it evaluated before the switch, as side data the
+# encoder can read (``--use-history``). Not per-individual and never handed on.
+HISTORY_X, HISTORY_Y = "history_x", "history_y"
+HISTORY_KEYS = (HISTORY_X, HISTORY_Y)
+_HISTORY_PER_DIM = 10
+
+
+def history_size(d: int) -> int:
+    """Points kept from the evaluation history: fixed per dimension, so states
+    of the same (D, N) still stack into one batch."""
+    return _HISTORY_PER_DIM * d
+
+
+def best_history(x_history, y_history, d: int) -> tuple[np.ndarray, np.ndarray] | None:
+    """The best ``history_size(d)`` evaluated points (positions (K, D), values
+    (K,)), best first, cycled to exactly K when fewer were evaluated. None
+    without a finite evaluation."""
+    if not len(y_history):
+        return None
+    x = np.asarray(x_history, dtype=float).reshape(-1, d)
+    y = np.asarray(y_history, dtype=float).reshape(-1)
+    finite = np.flatnonzero(np.isfinite(y))
+    if not len(finite):
+        return None
+    k = history_size(d)
+    order = finite[np.argsort(y[finite], kind="stable")][:k]
+    order = order[np.arange(k) % len(order)]
+    return x[order], y[order]
+
+
+# The source's best evaluated points for the hand-off (``augment_native`` with
+# ``pool_size``): when the target's population is larger than the source's, it
+# is filled with these real evaluations rather than synthesized points
+# (``resample_population``). Native-only: never part of a CanonicalState.
+POOL_X, POOL_Y = "pool_x", "pool_y"
+
+
+def _point_key(x) -> bytes:
+    """Identity of a point as the canonical state stores it (float32)."""
+    return np.asarray(x, dtype=np.float32).tobytes()
+
+
+def best_evaluated(x_history, y_history, d: int, k: int) -> tuple[np.ndarray, np.ndarray] | None:
+    """The best ``k`` *distinct* evaluated points (positions (<=k, D), values),
+    best first; fewer when fewer were evaluated. None without a finite one."""
+    if not len(y_history) or k < 1:
+        return None
+    x = np.asarray(x_history, dtype=float).reshape(-1, d)
+    y = np.asarray(y_history, dtype=float).reshape(-1)
+    finite = np.flatnonzero(np.isfinite(y))
+    seen, rows = set(), []
+    for i in finite[np.argsort(y[finite], kind="stable")]:
+        key = _point_key(x[i])
+        if key not in seen:
+            seen.add(key)
+            rows.append(i)
+            if len(rows) == k:
+                break
+    if not rows:
+        return None
+    return x[rows], y[rows]
+
+
+def native_pool(native: dict | None) -> tuple[np.ndarray, np.ndarray] | None:
+    """The hand-off pool a native state carries (``POOL_X`` / ``POOL_Y``)."""
+    if not native or native.get(POOL_X) is None or native.get(POOL_Y) is None:
+        return None
+    return native[POOL_X], native[POOL_Y]
+
+
+def new_pool_points(positions, pool) -> tuple[np.ndarray, np.ndarray]:
+    """The pool's points not already in ``positions`` (best first, as stored)."""
+    if pool is None:
+        return np.empty((0, np.shape(positions)[-1])), np.empty(0)
+    px = np.asarray(pool[0], dtype=float)
+    py = np.asarray(pool[1], dtype=float).reshape(-1)
+    have = {_point_key(p) for p in np.asarray(positions)}
+    new = [i for i in range(len(py)) if _point_key(px[i]) not in have]
+    return px[new].reshape(-1, px.shape[-1]), py[new]
+
+
 def _as_tensor(x, device, dtype=torch.float32) -> Tensor:
     if isinstance(x, Tensor):
         return x.to(device=device, dtype=dtype)
@@ -84,16 +167,31 @@ def _as_tensor(x, device, dtype=torch.float32) -> Tensor:
 # --------------------------------------------------------------------------- #
 
 
-def augment_native(opt, dim: int) -> dict:
+def augment_native(opt, dim: int, pool_size: int | None = None) -> dict:
     """Snapshot an optimizer's native warm-start dict, plus the attributes
     canonical conversion needs (``sigma``, ``best_x`` / ``best_y``). The result
-    is exactly the ``native`` dict ``to_canonical`` consumes."""
+    is exactly the ``native`` dict ``to_canonical`` consumes.
+
+    ``pool_size``: the population the next optimizer takes
+    (``runs.handoff_pool_size``). When it exceeds the current population, the
+    best that many distinct points ever evaluated are kept as ``POOL_X`` /
+    ``POOL_Y``, to fill the larger population with (``resample_population``)."""
     native = {
         k: (np.copy(v) if isinstance(v, np.ndarray) else v)
         for k, v in opt.get_data().items()
         if v is not None
     }
     native["sigma"] = getattr(opt, "sigma", None)
+    hist = best_history(getattr(opt, "x_history", ()), getattr(opt, "y_history", ()), dim)
+    if hist is not None:
+        native[HISTORY_X], native[HISTORY_Y] = hist
+    x = native.get("x")
+    if pool_size is not None and (x is None or pool_size > len(x)):
+        pool = best_evaluated(
+            getattr(opt, "x_history", ()), getattr(opt, "y_history", ()), dim, pool_size
+        )
+        if pool is not None:
+            native[POOL_X], native[POOL_Y] = pool
     native["best_x"] = (
         np.copy(opt.best_so_far_x) if opt.best_so_far_x is not None else np.zeros(dim)
     )
@@ -161,6 +259,9 @@ def to_canonical(algo: str, native: dict, device="cpu") -> CanonicalState:
         pbest_y = _as_tensor(native["p_y"], device).reshape(-1)
         if pbest_y.shape[0] == specific["pbest_x"].shape[0]:
             aux["pbest_y"] = pbest_y
+    if native.get(HISTORY_X) is not None and native.get(HISTORY_Y) is not None:
+        aux[HISTORY_X] = _as_tensor(native[HISTORY_X], device).reshape(-1, D)
+        aux[HISTORY_Y] = _as_tensor(native[HISTORY_Y], device).reshape(-1)
 
     return CanonicalState(algo, positions, values, best_x, best_y, specific, aux)
 
@@ -180,18 +281,27 @@ def _resize_point_set(points: Tensor, m_cap: int, positions: Tensor) -> Tensor:
 
 
 def resample_population(
-    state: CanonicalState, n_target: int, rng: np.random.Generator
+    state: CanonicalState,
+    n_target: int,
+    rng: np.random.Generator,
+    pool: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> CanonicalState:
     """Resize an *un-batched* state's population to exactly ``n_target`` rows.
 
     Downsampling keeps the best ``n_target`` individuals by ``values`` —
     mirrors the truncation every optimizer's own ``set_data``/``initialize``
-    already performs internally. Upsampling keeps every existing individual
-    and synthesizes the rest by resampling rows with replacement and jittering
-    their positions (scaled to the population's own spread); the synthesized
-    rows' ``values`` and any per-individual specific field are copied from
-    their parent row unchanged — no objective-function evaluation happens
-    here, so this is a warm-start seed, not a ground-truth fitness.
+    already performs internally.
+
+    Upsampling with a ``pool`` (the source's best evaluated points,
+    ``native_pool``) hands over the best ``n_target`` distinct points of the
+    population and the pool together: real evaluations, not synthesized ones.
+    A pool point's per-individual fields are copied from a random population
+    row. Whatever the pool cannot fill, and every extra row without a pool, is
+    synthesized by resampling rows with replacement and jittering their
+    positions (scaled to the population's own spread); the synthesized rows'
+    ``values`` and any per-individual specific field are copied from their
+    parent row unchanged — no objective-function evaluation happens here, so
+    such a row is a warm-start seed, not a ground-truth fitness.
 
     Only fields that scale with population size (shared ``positions``/
     ``values`` plus any ``Struct.PER_PARTICLE_PER_DIM``/``PER_PARTICLE``
@@ -212,29 +322,50 @@ def resample_population(
     }
     device = state.positions.device
 
+    n_keep, n_pool = n, 0
     if n_target < n:
         idx = torch.argsort(state.values)[:n_target]
+        n_keep = n_target
     else:
-        extra = n_target - n
+        keep = torch.arange(n, device=device)
+        px, py = new_pool_points(state.positions.detach().cpu().numpy(), pool)
+        if len(py):
+            # The best n_target of population + pool (as many as there are).
+            cand_y = torch.cat(
+                [state.values, torch.as_tensor(py, dtype=state.values.dtype, device=device)]
+            )
+            order = torch.argsort(cand_y, stable=True)[: min(n_target, n + len(py))]
+            keep = order[order < n].to(device)
+            take = (order[order >= n] - n).cpu().numpy()
+            px, py = px[take], py[take]
+        n_keep, n_pool = len(keep), len(py)
+        # Parents for the pool rows' per-individual fields and for the
+        # synthesized rows.
+        extra = n_target - n_keep
         extra_idx = torch.as_tensor(rng.integers(0, n, size=extra), dtype=torch.long, device=device)
-        idx = torch.cat([torch.arange(n, device=device), extra_idx])
+        idx = torch.cat([keep, extra_idx])
 
     positions = state.positions[idx].clone()
-    values = state.values[idx]
+    values = state.values[idx].clone()
     specific = {
         name: (val[idx] if name in per_row else val) for name, val in state.specific.items()
     }
 
-    if n_target > n:
+    if n_pool:
+        rows = slice(n_keep, n_keep + n_pool)
+        positions[rows] = torch.as_tensor(px, dtype=positions.dtype, device=device)
+        values[rows] = torch.as_tensor(py, dtype=values.dtype, device=device)
+    n_synth = n_target - n_keep - n_pool
+    if n_synth > 0:
         std = state.positions.std(dim=0, keepdim=True).clamp_min(1e-6)
         noise = torch.as_tensor(
-            rng.normal(size=(n_target - n, state.d)),
+            rng.normal(size=(n_synth, state.d)),
             dtype=positions.dtype,
             device=device,
         )
-        positions[n:] = positions[n:] + 0.1 * std * noise
+        positions[n_target - n_synth :] = positions[n_target - n_synth :] + 0.1 * std * noise
 
-    aux = {name: val[idx] for name, val in state.aux.items()}
+    aux = {name: (val if name in HISTORY_KEYS else val[idx]) for name, val in state.aux.items()}
     return CanonicalState(state.algo, positions, values, state.best_x, state.best_y, specific, aux)
 
 

@@ -32,7 +32,12 @@ from gymnasium import spaces
 
 from algorithm_translation.optimizers.base import sample_switch_points
 from algorithm_translation.rl.scoring import SwitchPoint, SwitchScorer, normalize_reward_modes
-from algorithm_translation.runs import handoff_size, make_optimizer, problem_cfg
+from algorithm_translation.runs import (
+    handoff_pool_size,
+    handoff_size,
+    make_optimizer,
+    problem_cfg,
+)
 from algorithm_translation.seeding import Stream, derive_seed
 from algorithm_translation.state.canonical import augment_native, has_full_state
 from algorithm_translation.suite import problem_dim
@@ -253,7 +258,11 @@ class TranslationEnv(gym.Env):
         else:
             self._range = max(float(np.median(y_probe)) - self._best_y, 1e-5)
 
-        self._src_native = augment_native(warmup, dim)
+        self._src_native = augment_native(
+            warmup,
+            dim,
+            handoff_pool_size(other_algo, self._cfg, self._max_fe, self._n_for(other_algo)),
+        )
         self._src_algo = start_algo
         self._tgt_algo = other_algo
         self._scorer = SwitchScorer(

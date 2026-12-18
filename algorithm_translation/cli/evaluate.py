@@ -14,16 +14,28 @@ Reports the best objective value each hand-off reaches. Success = translated is
 at least as good as lossy on average. With ``--save results/run.csv`` every
 episode (one row per problem x seed x direction) is also written to a CSV that
 ``uv run analyze --eval results/run.csv`` turns into figures and tables.
+
+``--analyze DIR`` does the whole analysis in one command. After the evaluation it
+writes to DIR the episodes CSV and the ``uv run analyze`` output (with the training
+curves, when the run's metrics are next to the checkpoint), and to DIR/behaviour the
+output of ``analysis/behaviour_analysis.py`` on the same episodes: convergence
+dynamics, decoded CMA-ES geometry and the latent space. The latter needs the
+``analysis`` dependency group: ``uv run --group analysis eval ... --analyze DIR``.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from algorithm_translation.cli import ALGO_CHOICES, make_parser, population_sizes
+from algorithm_translation.analysis.data import load_run
+from algorithm_translation.cli import ALGO_CHOICES, analyze, make_parser, population_sizes
 from algorithm_translation.cli.scenario import add_scenario_args, resolve_test_ids
 from algorithm_translation.evaluation.heldout import (
     HANDOFFS,
@@ -37,6 +49,8 @@ from algorithm_translation.train_loop import (
     load_translator,
     resolve_model_path,
 )
+
+BEHAVIOUR_SCRIPT = Path(__file__).resolve().parents[2] / "analysis" / "behaviour_analysis.py"
 
 
 def summarize(rows, source, target):
@@ -84,7 +98,33 @@ def rows_frame(rows_by_direction, model: str) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
-def parse_args():
+def analyze_episodes(model: str, csv: str, out_dir: str) -> None:
+    """``uv run analyze`` on the saved episodes, plus the training run itself
+    when its metrics are next to the checkpoint."""
+    runs = [model]
+    try:
+        load_run(model)
+    except FileNotFoundError as exc:
+        print(f"no training curves: {exc}")
+        runs = []
+    analyze.main([*runs, "--eval", csv, "--out-dir", out_dir])
+
+
+def behaviour_command(args, model: str) -> list[str]:
+    """The ``analysis/behaviour_analysis.py`` call that covers the same episodes
+    as this evaluation (both take the same option names, except ``--reps``)."""
+    cmd = [sys.executable, str(BEHAVIOUR_SCRIPT), args.algo_a, args.algo_b, "--model", model]
+    cmd += ["--eval-reps", str(args.reps), "--out-dir", os.path.join(args.analyze, "behaviour")]
+    not_shared = {"algo_a", "algo_b", "model", "reps", "save", "analyze"}
+    for name, value in vars(args).items():
+        if name in not_shared or value is None:
+            continue
+        values = value if isinstance(value, (list, tuple)) else [value]
+        cmd += ["--" + name.replace("_", "-"), *map(str, values)]
+    return cmd
+
+
+def parse_args(argv=None):
     p = make_parser(description=__doc__)
     p.add_argument("algo_a", choices=ALGO_CHOICES)
     p.add_argument("algo_b", choices=ALGO_CHOICES)
@@ -99,7 +139,13 @@ def parse_args():
     p.add_argument("--n-individuals", type=int, default=None)
     p.add_argument("--n-individuals-a", type=int, default=None)
     p.add_argument("--n-individuals-b", type=int, default=None)
-    p.add_argument("--max-problems", type=int, default=60)
+    p.add_argument(
+        "--max-problems",
+        type=int,
+        default=0,
+        help="score only a random subset of this many held-out problems (fixed by "
+        "--seed); default 0 = the whole test set",
+    )
     p.add_argument(
         "--switch-cdb",
         type=float,
@@ -120,13 +166,32 @@ def parse_args():
         metavar="CSV",
         help="write every episode to this CSV, the input of `uv run analyze --eval`",
     )
+    p.add_argument(
+        "--analyze",
+        default=None,
+        metavar="DIR",
+        help="then run `uv run analyze` on these episodes and the training run, and "
+        "analysis/behaviour_analysis.py (dynamics, geometry, latent space), writing to "
+        "DIR and DIR/behaviour (episodes go to DIR/eval.csv unless --save is given). "
+        "Needs the analysis group: `uv run --group analysis eval ...`",
+    )
     p.add_argument("--seed", type=int, default=123)
     p.add_argument("--device", default="cpu")
-    return p.parse_args()
+    args = p.parse_args(argv)
+    if args.analyze is not None:
+        if importlib.util.find_spec("plotly") is None:
+            p.error("--analyze needs plotly: use `uv run --group analysis eval ...`")
+        if args.save is None:
+            args.save = os.path.join(args.analyze, "eval.csv")
+    return args
 
 
-def main():
-    args = parse_args()
+def main(argv=None):
+    args = parse_args(argv)
+    # Create the output folders first: a bad path should fail before the evaluation.
+    for folder in (args.analyze, args.save and os.path.dirname(args.save)):
+        if folder:
+            os.makedirs(folder, exist_ok=True)
     model = resolve_model_path(args.model, args.algo_a, args.algo_b)
     pair = load_translator(model, device=args.device)
     print(f"loaded translator {pair.algo_a}<->{pair.algo_b} from {model}")
@@ -146,7 +211,7 @@ def main():
         fe_multiplier=args.fe_multiplier,
         n_for=population_sizes(args).get,
         seed=args.seed,
-        max_problems=args.max_problems,
+        max_problems=args.max_problems or None,
         progress=True,
         switch_cdb=switch_cdb,
         seed_reps=args.reps,
@@ -154,10 +219,13 @@ def main():
     for (source, target), r in rows.items():
         summarize(r, source, target)
     if args.save:
-        os.makedirs(os.path.dirname(args.save) or ".", exist_ok=True)
         df = rows_frame(rows, str(model))
         df.to_csv(args.save, index=False)
         print(f"\nsaved {len(df)} episodes to {args.save}")
+        if args.analyze is not None and not df.empty:
+            analyze_episodes(str(model), args.save, args.analyze)
+            print("\nbehaviour analysis (re-runs the episodes, recording trajectories)", flush=True)
+            subprocess.run(behaviour_command(args, str(model)), check=True)
 
 
 if __name__ == "__main__":

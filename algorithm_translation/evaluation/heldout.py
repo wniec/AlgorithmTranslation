@@ -29,7 +29,13 @@ from algorithm_translation.models.norm import NormContext
 from algorithm_translation.models.prior import has_prior, target_population
 from algorithm_translation.rl.env import sample_episode_start
 from algorithm_translation.rl.scoring import SwitchPoint, SwitchScorer
-from algorithm_translation.runs import handoff_size, make_optimizer, problem_cfg, shared_handoff
+from algorithm_translation.runs import (
+    handoff_pool_size,
+    handoff_size,
+    make_optimizer,
+    problem_cfg,
+    shared_handoff,
+)
 from algorithm_translation.seeding import Stream, derive_seed
 from algorithm_translation.state.canonical import (
     CanonicalState,
@@ -37,6 +43,7 @@ from algorithm_translation.state.canonical import (
     collate,
     from_canonical,
     has_full_state,
+    native_pool,
     resample_population,
     to_canonical,
 )
@@ -55,6 +62,7 @@ def translate_with_action(
     target_algo: str,
     n_target: int | None = None,
     rng: np.random.Generator | None = None,
+    pool=None,
 ) -> tuple[CanonicalState, np.ndarray]:
     """Translate ``state`` deterministically and also return the action: the
     flat normalized coordinates the decoder head emits before they are rebuilt
@@ -64,7 +72,9 @@ def translate_with_action(
     With ``n_target`` the translated state is resized to that population the
     way training resizes it (``ActorCritic._assemble_native``): a target whose
     prior is fitted on its own population (BOBYQA) is decoded on the resized
-    one, every other target is decoded on the source's and resized after."""
+    one, every other target is decoded on the source's and resized after. A
+    larger population is filled from the source's hand-off ``pool``
+    (``native_pool``)."""
     rng = rng or np.random.default_rng(0)
     batch = collate([state])
     ctx = NormContext.from_shared(batch.positions, batch.values)
@@ -72,7 +82,7 @@ def translate_with_action(
     with torch.no_grad():
         z = pair.encode(batch, ctx)
         coords = head.action_mean(z, batch.positions, ctx)
-        batch = target_population(target_algo, batch, n_target, rng)
+        batch = target_population(target_algo, batch, n_target, rng, pool)
         specific = head.build_state(coords, ctx, batch)
     out = CanonicalState(
         algo=target_algo,
@@ -83,7 +93,7 @@ def translate_with_action(
         specific=specific,
     ).index(0)
     if n_target is not None and n_target != out.n:
-        out = resample_population(out, n_target, rng)
+        out = resample_population(out, n_target, rng, pool)
     return out, coords[0].cpu().numpy()
 
 
@@ -136,7 +146,7 @@ def evaluate_problem(
     )
     src.set_data(best_x=x_probe[i_best], best_y=float(y_probe[i_best]))
     src.optimize()
-    native_src = augment_native(src, dim)
+    native_src = augment_native(src, dim, handoff_pool_size(target, cfg, max_fe, n_tgt))
     if not has_full_state(source, native_src):
         return None
     best_after_warmup = float(src.best_so_far_y)
@@ -173,6 +183,7 @@ def evaluate_problem(
         target,
         n_handoff,
         np.random.default_rng(seg_seed),
+        native_pool(native_src),
     )
     _, translated_res = scorer.run_target(from_canonical(translated_state), seg_seed)
     lossy = shared_handoff(native_src, n_handoff, target, np.random.default_rng(seg_seed))

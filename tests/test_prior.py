@@ -141,7 +141,7 @@ def test_untrained_translation_starts_near_prior():
 
 
 def test_action_size_and_rank_zero():
-    for rank, expected in ((4, 5 * 5 + 2), (1, 2 * 5 + 2), (0, 5 + 2)):
+    for rank, expected in ((4, 7 * 5 + 2), (1, 4 * 5 + 2), (0, 3 * 5 + 2)):
         dec = StateDecoder("CMAES", cov_rank=rank)
         assert dec.action_dim(5, 12) == expected
         assert dec.action_dim(5, 40) == expected  # independent of N
@@ -222,3 +222,67 @@ def test_deviating_from_the_baseline_changes_the_reward():
     bad["sigma"] = bad["sigma"] * 1e3
     _obs, r, *_ = env.step(bad)
     assert r < 0
+
+
+def test_evolution_paths_are_decoded_in_cmaes_units():
+    """A unit path coordinate is half the stationary std: p_s in whitened units,
+    p_c in units of C's per-coordinate std (C = sigma_cov / sigma^2, det C = 1)."""
+    s = _swarm()
+    ctx = _ctx(s)
+    B, D = s.positions.shape[0], s.d
+    out = cmaes_specific(s, ctx, p_c=torch.ones(B, D), p_s=torch.full((B, D), 2.0))
+    assert torch.allclose(out["p_s"], torch.full((B, D), 2.0))
+    eig = torch.linalg.eigvalsh(out["sigma_cov"])
+    sigma2 = eig.log().mean(-1).exp()
+    c_std = (torch.diagonal(out["sigma_cov"], dim1=-2, dim2=-1) / sigma2[:, None]).sqrt()
+    assert torch.allclose(out["p_c"], c_std, rtol=1e-4)
+    # The paths leave the distribution alone.
+    base = cmaes_specific(s, ctx)
+    assert torch.equal(out["sigma_cov"], base["sigma_cov"])
+    assert torch.equal(out["mean"], base["mean"])
+
+    dec = StateDecoder("CMAES", cov_rank=0)
+    coords = torch.zeros(B, dec.action_dim(D, s.n))
+    coords[:, : 3 * D] = torch.tensor([0.0, 1.0, 2.0]).repeat(D)  # (D, 3) row-major
+    built = dec.build_state(coords, ctx, s)
+    assert torch.equal(built["mean"], base["mean"])
+    assert torch.allclose(built["p_s"], torch.ones(B, D))  # 0.5 * 2
+    assert torch.allclose(built["p_c"], 0.5 * c_std, rtol=1e-4)
+
+
+def test_decoded_paths_reach_cmaes():
+    """The decoded paths are what CMA-ES starts from, and a non-zero p_s counts
+    as a warm path (no fresh-path correction in h_s)."""
+    from algorithm_translation.optimizers.ES import CMAES
+    from algorithm_translation.state.canonical import warm_start_optimizer
+
+    s = _swarm()
+    ctx = _ctx(s)
+    B, D = s.positions.shape[0], s.d
+    p_c, p_s = torch.randn(B, D), torch.randn(B, D)
+    spec = cmaes_specific(s, ctx, p_c=p_c, p_s=p_s)
+    native = from_canonical(
+        CanonicalState("CMAES", s.positions, s.values, s.best_x, s.best_y, spec).index(0)
+    )
+    bounds = {"lower_boundary": -5 * np.ones(D), "upper_boundary": 5 * np.ones(D)}
+    opt = CMAES(
+        {"ndim_problem": D, **bounds},
+        {"max_function_evaluations": 100, "seed_rng": 0, "n_individuals": s.n},
+    )
+    warm_start_optimizer(opt, native)
+    assert np.allclose(opt.get_data()["p_c"], spec["p_c"][0].numpy())
+    assert np.allclose(opt.get_data()["p_s"], spec["p_s"][0].numpy())
+    assert opt._p_s_warm
+
+
+def test_checkpoint_without_path_columns_still_loads():
+    """A CMA-ES head saved with one shift column (mean only) loads with zero
+    path columns, so it decodes the same mean and zero paths."""
+    torch.manual_seed(0)
+    dec = StateDecoder("CMAES")
+    old = {k: v.clone() for k, v in dec.state_dict().items()}
+    old["pd_head.weight"] = old["pd_head.weight"][:1].normal_()
+    old["pd_head.bias"] = old["pd_head.bias"][:1].normal_()
+    dec.load_state_dict(old)
+    assert torch.equal(dec.pd_head.weight[0], old["pd_head.weight"][0])
+    assert (dec.pd_head.weight[1:] == 0).all() and (dec.pd_head.bias[1:] == 0).all()

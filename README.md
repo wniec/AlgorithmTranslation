@@ -69,14 +69,28 @@ rather than decoded from scratch (`algorithm_translation/models/prior/`):
   `ams_shift = 0` and `c_mult = 1`. Their residuals use two shift columns (mean
   + per-coordinate log-std for UMDA, which can therefore narrow a single
   coordinate; mean + anticipated mean shift for AMaLGaM).
+- **Source covariance:** when both the source and the target keep a full search
+  covariance, the target's prior is the source's own distribution, not an
+  estimate from the points. A field declares this with a role in its `StateSpec`
+  (`Role.MEAN`, `Role.COVARIANCE`, optional `Role.COV_SCALE`;
+  `models/prior/source.py`), so a new optimizer opts in by tagging its fields.
+  Currently that covers CMA-ES (`mean`, `σ²C`) and AMaLGaM (`mean`,
+  `c_mult · cov`). Into CMA-ES the covariance is blended only 1% with its
+  isotropic part; into AMaLGaM, `c_mult` restarts at 1 with the multiplier
+  folded into `cov`. UMDA keeps a diagonal (its `std` is tagged `Role.STD`),
+  so from such a source it takes the mean and the per-coordinate marginal
+  std, `sqrt(diag(cov))`; from any other source it uses the estimate.
 
 For CMA-ES and BOBYQA (L-BFGS: only the two log-scales), the decoder head only predicts a residual around the computed state: a
 per-coordinate shift (mean / gradient), a low-rank factor added to the
 matrix (`--cov-rank`; PSD `F Fᵀ` for the covariance, signed `F·diag(+1, −1, …)·Fᵀ`
 for the Hessian, which may be indefinite, so it needs rank ≥ 2 to remove
 curvature) and two global log-scale shifts (step size and blend /
-curvature scale and radius), i.e. `(1 + rank)·D + 2` numbers. A zero action
-reproduces the computed state.
+curvature scale and radius), i.e. `(1 + rank)·D + 2` numbers. For CMA-ES it
+also sets the two evolution paths, one more value per coordinate each: `p_s` in
+CMA-ES's whitened units and `p_c` in units of `C`'s per-coordinate std (both
+paths' stationary scales), so its action has `(3 + rank)·D + 2` numbers. A zero
+action reproduces the computed state, whose paths are zero.
 
 A `TranslatorPair` holds an encoder + decoder head per algorithm. Translating
 `A -> B` reuses A's population and only decodes B's specific fields. It is trained
@@ -88,6 +102,14 @@ The network is **set-equivariant**: permutation-invariant over particles
 over per-dimension tokens with a covariance-derived bias). One model spans all
 problem dimensions `D` and population sizes `N`. The covariance is decoded as
 `L Lᵀ + diag(d)`, PSD by construction.
+
+By default the encoder sees only the source's state at the switch: its current
+population, its own memory (archive, personal bests, covariance, ...) and the
+best point so far. With `--use-history` (both trainers) it also reads the best
+`10·D` points the source evaluated before the switch, as one more point set
+(coordinates and values, pooled like the archive). They are input only: the
+target still receives the current population. The option is stored in the
+checkpoint, so `uv run eval` picks it up.
 
 ## Install
 
@@ -142,11 +164,13 @@ Shared across both trainers:
   action is decoded onto the source's `N` and the assembled warm-start resized to
   the target's, so the action dimension stays a pure function of `(algo, D, N)`
   (BOBYQA, whose model is fitted to the points it receives, is decoded on the
-  resized population). Without a size for the target, a hand-off carries at most
-  the target's own default population (BOBYQA: `2D + 1`), keeping the best
-  points and never synthesizing any; with one, it is resized to exactly that.
-  Translated, prior and lossy hand-offs are sized the same way, in training and
-  in both evaluators.
+  resized population). Without a size for the target, a hand-off carries the
+  target's own default population (BOBYQA: `2D + 1`), never synthesizing points;
+  with one, it is resized to exactly that. A target population larger than the
+  source's is filled with the source's best evaluated points (the best `N` of its
+  population and evaluation history together); only an explicit size the
+  history cannot fill gets jittered copies. Translated, prior and lossy
+  hand-offs are sized the same way, in training and in both evaluators.
 - **Reward** (`--reward-mode`): every mode is `score(translated run) −
   score(baseline run)`. Each run's segment is scored by **AOCC** (area over the
   convergence curve, relative to the gap to the BBOB optimum at the switch), or
@@ -259,11 +283,29 @@ is directly comparable to the training reward under `--reward-mode relative`.
 (`tie_rate/*` reports them). The older `win_rate/translated_vs_*` compare final
 values only and count an exact tie as a loss, and the AOCC floor makes such
 ties common. `by_fn/fNN/{reward/relative,win_rate/aocc_vs_prior}` break both
-down per function. `--eval-train-problems N` also scores N pure BBOB
+down per function; these are not sent to W&B, only to `<stem>.metrics.jsonl`
+and the checkpoint, where `uv run analyze` reads them. `--eval-train-problems N` also scores N pure BBOB
 *training* problems (mixtures excluded) as `eval_train/*`. Comparing
 `eval_train/*` with `eval/*` isolates the generalization gap; comparing it with
 the training reward isolates the effect of sampled vs mean actions and of
 mixtures.
+
+## Train on a Slurm cluster (`hpc/`)
+
+Set `SLURM_PARTITION_NAME`, `SLURM_ACCOUNT_NAME` and, optionally,
+`SLURM_MAIL_USER` in `.env` (see `.env.example`), then:
+
+```bash
+hpc/pairs/MADDE_CMAES.sh                  # one pair (GRPO, seed 42)
+hpc/pairs/MADDE_CMAES.sh --array=1-3      # seeds 1-3 as a job array
+TRAINER=ppo hpc/submit_all.sh             # every pair in hpc/pairs/
+hpc/submit.sh SPSO BOBYQA grpo --updates 200   # any pair, with train overrides
+```
+
+`hpc/train.slurm` holds the resources and the shared training options. Each pair
+runner overrides them for its pair (`PAIR_ARGS`, plus `GRPO_PAIR_ARGS` /
+`PPO_PAIR_ARGS` for trainer-only options), with the reason next to each. To add
+a pair, copy a runner in `hpc/pairs/`.
 
 ## Evaluate (the headline metric)
 
@@ -282,6 +324,9 @@ the best objective reached by each:
 
 Success = translated ≥ lossy on average.
 
+It scores the whole test set by default; `--max-problems N` takes a random N of it
+(always the same N for a given `--seed`) for a quick check.
+
 Add `--save results/<name>.csv` to keep every episode (one row per problem ×
 seed × direction) for `uv run analyze`, and `--reps K` to re-run each episode
 with K optimizer seeds.
@@ -289,6 +334,9 @@ with K optimizer seeds.
 ## Analyze (figures and tables)
 
 ```bash
+# everything in one command: evaluate, analyze, and the behaviour analysis
+uv run --group analysis eval MADDE CMAES --model models/MADDE_CMAES_grpo.pt --fe-multiplier 1000 \
+    --reps 2 --analyze results/madde_cmaes
 # training run(s): pass the --out path the trainer used
 uv run analyze models/MADDE_CMAES_grpo.pt
 # held-out episodes saved by eval
@@ -321,6 +369,17 @@ Output, in `--out-dir` (default `analysis/out`, git-ignored):
 | `episodes_outcomes.png` | win / tie / loss shares against the prior, lossy and cold hand-offs |
 | `episodes_precision.png` | final log10 precision of each hand-off |
 | `summary.md`, `runs.csv`, `episodes.csv` | the numbers: last and best checkpoint per run, per-function episode statistics |
+
+`uv run eval --analyze DIR` writes the above to `DIR`, and to `DIR/behaviour` the
+output of `analysis/behaviour_analysis.py` on the same episodes (interactive HTML,
+plus PNG when Chrome is available: `uv run --group analysis plotly_get_chrome`):
+
+| file | shows |
+|---|---|
+| `dynamics.html` | convergence after the switch, speedup over the prior, function × dimension win rates |
+| `geometry.html` | the decoded CMA-ES state vs the prior: step scale, eigenvalues, orientation, mean offset, evolution paths (CMA-ES target only) |
+| `latent.html` | the encoder's latent: PCA, distance to the training states vs gain, invariance to value rescaling, linear probes |
+| `summary.md`, `rows.csv`, `g_held.npy`, `g_train.npy` | the numbers, one row per episode, and the latents |
 
 ## Layout
 

@@ -37,14 +37,16 @@ class TranslatorPair(nn.Module):
         n_layers: int = 2,
         n_heads: int = 4,
         cov_rank: int = 4,
+        use_history: bool = False,
     ):
         super().__init__()
         self.algo_a = algo_a
         self.algo_b = algo_b
+        self.use_history = use_history
         self.encoders = nn.ModuleDict(
             {
-                algo_a: StateEncoder(algo_a, hidden, n_layers, n_heads),
-                algo_b: StateEncoder(algo_b, hidden, n_layers, n_heads),
+                a: StateEncoder(a, hidden, n_layers, n_heads, use_history=use_history)
+                for a in (algo_a, algo_b)
             }
         )
         self.decoders = nn.ModuleDict(

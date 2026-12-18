@@ -257,7 +257,9 @@ def build_split(args) -> tuple[list[str], list[str]]:
 
 class Checkpointer:
     """Saves the weights every ``--save-every`` updates and evaluates that
-    checkpoint on the held-out split, logging ``eval/*`` metrics to W&B.
+    checkpoint on the held-out split, logging ``eval/*`` metrics to W&B
+    (per-function ``by_fn/*`` ones only to the local metrics JSONL and the
+    checkpoint).
 
     ``make_ckpt(train_log)`` returns the checkpoint dict to save (built by the
     trainer; ``train_log`` carries the running normalizers); ``translator`` is
@@ -308,7 +310,11 @@ class Checkpointer:
         ckpt["eval"] = {"update": done, **metrics}
         torch.save(ckpt, path)
 
-        self.logger.log({**metrics, "eval/seconds": time.time() - t0}, step=u)
+        # Per-function breakdowns stay out of W&B (dozens of noisy charts);
+        # they are kept in the local metrics JSONL and in the checkpoint.
+        wb = {k: v for k, v in metrics.items() if "/by_fn/" not in k}
+        local = {k: v for k, v in metrics.items() if "/by_fn/" in k}
+        self.logger.log({**wb, "eval/seconds": time.time() - t0}, step=u, file_only=local)
         summary = (
             "reward/relative",
             "win_rate/aocc_vs_prior",

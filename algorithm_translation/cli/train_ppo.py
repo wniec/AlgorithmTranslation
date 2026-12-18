@@ -52,6 +52,12 @@ def parse_args(argv: list[str] | None = None, prog: str | None = None):
     p.add_argument("--hidden", type=int, default=64)
     p.add_argument("--n-layers", type=int, default=2)
     p.add_argument("--cov-rank", type=int, default=4)
+    p.add_argument(
+        "--use-history",
+        action="store_true",
+        help="also encode the best points the source evaluated before the switch "
+        "(10*D of its evaluation history), not only its current state",
+    )
     p.add_argument("--log-std-init", type=float, default=0.0)
     add_zero_mean_arg(p)
     p.add_argument(
@@ -132,6 +138,7 @@ def main(argv: list[str] | None = None, prog: str | None = None):
         hidden=args.hidden,
         n_layers=args.n_layers,
         cov_rank=args.cov_rank,
+        use_history=args.use_history,
         log_std_init=args.log_std_init,
         zero_mean_init=args.zero_mean_init,
         resample_seed=args.resample_seed,

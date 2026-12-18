@@ -20,12 +20,19 @@ import numpy as np
 from algorithm_translation.evaluation.anytime import Recorder, budget_aocc, fe_to_targets
 from algorithm_translation.evaluation.heldout import translate_with_action
 from algorithm_translation.optimizers.base import get_checkpoints, sample_switch_points
-from algorithm_translation.runs import handoff_size, problem_cfg, run_segment, shared_handoff
+from algorithm_translation.runs import (
+    handoff_pool_size,
+    handoff_size,
+    problem_cfg,
+    run_segment,
+    shared_handoff,
+)
 from algorithm_translation.seeding import Stream, derive_seed
 from algorithm_translation.state.canonical import (
     augment_native,
     from_canonical,
     has_full_state,
+    native_pool,
     to_canonical,
 )
 
@@ -48,7 +55,7 @@ def translate_native(
     """The target's full warm-start dict for a source native state, resized to
     ``n_target`` points like a training hand-off (see ``translate_with_action``)."""
     out, _ = translate_with_action(
-        pair, to_canonical(source_algo, native), target_algo, n_target, rng
+        pair, to_canonical(source_algo, native), target_algo, n_target, rng, native_pool(native)
     )
     return from_canonical(out)
 
@@ -122,7 +129,10 @@ def run_switcher(mode, algos, checkpoints, problem, optimum, n_for, segment_seed
             payload=payload,
         )
         n_fe = opt.n_function_evaluations
-        native = augment_native(opt, dim)
+        # Keep a hand-off pool sized for the next algorithm, if it differs.
+        nxt = algos[i + 1] if i + 1 < len(algos) else algo
+        pool = handoff_pool_size(nxt, cfg, max_fe, n_for(nxt)) if nxt != algo else None
+        native = augment_native(opt, dim, pool)
         cur_algo = algo
 
     return {**_metrics(rec, max_fe, optimum), "fallbacks": fallbacks}
