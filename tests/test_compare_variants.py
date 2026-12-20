@@ -1,16 +1,10 @@
 """The gain split of analysis/compare_variants.py."""
 
-import importlib.util
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 import pytest
 
-_PATH = Path(__file__).resolve().parents[1] / "analysis" / "compare_variants.py"
-_SPEC = importlib.util.spec_from_file_location("compare_variants", _PATH)
-cv = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(cv)
+from algorithm_translation.analysis import compare_variants as cv
 
 
 def _csv(path, warm, learned, seed=0):

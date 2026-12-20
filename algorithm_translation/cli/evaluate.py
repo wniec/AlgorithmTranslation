@@ -18,9 +18,10 @@ episode (one row per problem x seed x direction) is also written to a CSV that
 ``--analyze DIR`` does the whole analysis in one command. After the evaluation it
 writes to DIR the episodes CSV and the ``uv run analyze`` output (with the training
 curves, when the run's metrics are next to the checkpoint), and to DIR/behaviour the
-output of ``analysis/behaviour_analysis.py`` on the same episodes: convergence
-dynamics, decoded CMA-ES geometry and the latent space. The latter needs the
-``analysis`` dependency group: ``uv run --group analysis eval ... --analyze DIR``.
+output of ``algorithm_translation.analysis.behaviour_analysis`` on the same
+episodes: convergence dynamics, decoded CMA-ES geometry and the latent
+space. The latter needs the ``analysis`` dependency group:
+``uv run --group analysis eval ... --analyze DIR``.
 """
 
 from __future__ import annotations
@@ -29,7 +30,6 @@ import importlib.util
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -50,7 +50,7 @@ from algorithm_translation.train_loop import (
     resolve_model_path,
 )
 
-BEHAVIOUR_SCRIPT = Path(__file__).resolve().parents[2] / "analysis" / "behaviour_analysis.py"
+BEHAVIOUR_MODULE = "algorithm_translation.analysis.behaviour_analysis"
 
 
 def summarize(rows, source, target):
@@ -111,9 +111,9 @@ def analyze_episodes(model: str, csv: str, out_dir: str) -> None:
 
 
 def behaviour_command(args, model: str) -> list[str]:
-    """The ``analysis/behaviour_analysis.py`` call that covers the same episodes
-    as this evaluation (both take the same option names, except ``--reps``)."""
-    cmd = [sys.executable, str(BEHAVIOUR_SCRIPT), args.algo_a, args.algo_b, "--model", model]
+    """The ``analysis.behaviour_analysis`` call that covers the same episodes as this
+    evaluation (both take the same option names, except ``--reps``)."""
+    cmd = [sys.executable, "-m", BEHAVIOUR_MODULE, args.algo_a, args.algo_b, "--model", model]
     cmd += ["--eval-reps", str(args.reps), "--out-dir", os.path.join(args.analyze, "behaviour")]
     not_shared = {"algo_a", "algo_b", "model", "reps", "save", "analyze"}
     for name, value in vars(args).items():
@@ -171,7 +171,7 @@ def parse_args(argv=None):
         default=None,
         metavar="DIR",
         help="then run `uv run analyze` on these episodes and the training run, and "
-        "analysis/behaviour_analysis.py (dynamics, geometry, latent space), writing to "
+        "the behaviour analysis (dynamics, geometry, latent space), writing to "
         "DIR and DIR/behaviour (episodes go to DIR/eval.csv unless --save is given). "
         "Needs the analysis group: `uv run --group analysis eval ...`",
     )

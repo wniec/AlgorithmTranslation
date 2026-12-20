@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from common import HANDOFFS
 
+from algorithm_translation.analysis.common import HANDOFFS
 from algorithm_translation.evaluation.anytime import ERT_TARGETS
 from algorithm_translation.evaluation.heldout import heldout_metrics
 

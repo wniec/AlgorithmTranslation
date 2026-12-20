@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import numpy as np
 import torch
-from geometry import cmaes_geometry
 
+from algorithm_translation.analysis.geometry import cmaes_geometry
 from algorithm_translation.evaluation.heldout import translate_with_action
 from algorithm_translation.models.norm import NormContext
 from algorithm_translation.state.canonical import CanonicalState, collate

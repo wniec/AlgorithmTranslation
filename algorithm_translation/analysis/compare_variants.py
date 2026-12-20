@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Compare trained runs over pairs, variants and training seeds, from eval CSVs.
 
-    uv run python analysis/compare_variants.py results/*.csv [--out-dir DIR]
+    uv run python -m algorithm_translation.analysis.compare_variants results/*.csv [--out-dir DIR]
 
 ``hpc/post_training.sh`` runs it on every model. ``--out-dir`` also writes
 ``report.md``, ``summary.csv`` and ``gain_sources.csv``.

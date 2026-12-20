@@ -21,8 +21,8 @@ direction only (env start is deterministic algo_a -> algo_b) and reports:
 
 Usage (after copying the checkpoint off the cluster):
 
-    uv run --group analysis python analysis/behaviour_analysis.py MADDE CMAES \
-        --model models/MADDE_CMAES_grpo.pt --fe-multiplier 1000
+    uv run --group analysis python -m algorithm_translation.analysis.behaviour_analysis \
+        MADDE CMAES --model models/MADDE_CMAES_grpo.pt --fe-multiplier 1000
 
 Outputs to --out-dir: rows.csv, summary.md, g_held.npy (+ g_train.npy), and the
 figures dynamics / geometry (only when the target is CMA-ES) / latent as
@@ -30,7 +30,7 @@ interactive HTML (plotly; plotly.min.js is written once beside them). A PNG of
 each is also written when kaleido can render it (it needs a Chrome install:
 `uv run --group analysis plotly_get_chrome`).
 
-Needs the `analysis` dependency group: `uv run --group analysis python analysis/...`.
+Needs the `analysis` dependency group (plotly, kaleido).
 """
 
 from __future__ import annotations
@@ -39,14 +39,12 @@ import os
 
 import numpy as np
 
-# Sibling modules: running the script puts its own folder on sys.path. Compute
-# lives in episode/geometry/latent/report; the figures in plot_*.
-from episode import collect, collect_train_latents
-from plot_dynamics import fig_dynamics
-from plot_geometry import fig_geometry
-from plot_latent import fig_latent, latent_report
-from report import ert_table, holistic_tables
-
+# Compute lives in episode/geometry/latent/report; the figures in plot_*.
+from algorithm_translation.analysis.episode import collect, collect_train_latents
+from algorithm_translation.analysis.plot_dynamics import fig_dynamics
+from algorithm_translation.analysis.plot_geometry import fig_geometry
+from algorithm_translation.analysis.plot_latent import fig_latent, latent_report
+from algorithm_translation.analysis.report import ert_table, holistic_tables
 from algorithm_translation.cli import ALGO_CHOICES, make_parser
 from algorithm_translation.cli.scenario import add_scenario_args, resolve_test_ids
 from algorithm_translation.train_loop import (

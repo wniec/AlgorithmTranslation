@@ -372,7 +372,7 @@ Output, in `--out-dir` (default `analysis/out`, git-ignored):
 | `summary.md`, `runs.csv`, `episodes.csv` | the numbers: last and best checkpoint per run, per-function episode statistics |
 
 `uv run eval --analyze DIR` writes the above to `DIR`, and to `DIR/behaviour` the
-output of `analysis/behaviour_analysis.py` on the same episodes (interactive HTML,
+output of `algorithm_translation/analysis/behaviour_analysis.py` on the same episodes (interactive HTML,
 plus PNG when Chrome is available: `uv run --group analysis plotly_get_chrome`):
 
 | file | shows |
@@ -393,8 +393,8 @@ LOCAL=1 hpc/post_training.sh -- --max-problems 10      # without Slurm
 
 Submits one evaluation task per model and a report job that waits for them, and
 writes to `results/post_training` (`OUT=...` changes it): `report.md` /
-`summary.csv` compare all runs (`analysis/compare_variants.py`: gain over the prior
-per seed, function and dimension, Wilcoxon tests with Holm correction, and how much of
+`summary.csv` compare all runs (`algorithm_translation/analysis/compare_variants.py`:
+gain over the prior per seed, function and dimension, Wilcoxon tests with Holm correction, and how much of
 the gain comes from the points, the computed warm start and learning;
 `gain_sources.csv`),
 `runs/<run>/` holds each model's figures and `pairs/<A>_<B>/` the overlaid runs.
@@ -425,6 +425,7 @@ algorithm_translation/
 │   ├── heldout.py   #   one switch per held-out problem (eval + checkpoint eval)
 │   ├── switcher.py  #   random multi-switch schedules (eval-switch)
 │   └── anytime.py   #   budget AOCC, ERT, ranks
+├── analysis/        # figures and tables: `analyze`, behaviour analysis, run comparison
 └── cli/             # console-script entry points + shared CLI/env plumbing
     ├── common.py    #   shared RL CLI args, env/logger construction, autosave
     ├── scenario.py  #   lopo/loio train/test split flags + checkpoint split

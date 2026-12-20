@@ -13,13 +13,14 @@
 # Rerun it any time: models already done with the same options are not evaluated
 # again (FORCE=1 redoes them), and the report covers all selected models.
 # sbatch options need the --name=value form.
+# Installs nothing: it runs in the existing .venv (or UV_PROJECT_ENVIRONMENT).
 #
 # By default each model is evaluated at its own --switch-cdb. To compare variants
 # trained with different ones, fix it with `-- --switch-cdb C` (the report warns).
 #
 # Output, in OUT (default results/post_training):
-#   report.md, summary.csv   gain over the prior per run, pair, function, dimension
-#   runs/<run>/              figures and tables of one model, incl. behaviour/
+#   report.md, *.csv         gain over the prior per run, pair, function, dimension
+#   runs/<run>/              figures and tables of one model (behaviour/ needs plotly)
 #   pairs/<A>_<B>/           all runs of a pair overlaid
 #   csv/<run>.csv            the episodes behind them
 set -euo pipefail
@@ -68,9 +69,18 @@ if [[ -z "${LOCAL:-}" ]] && ! command -v sbatch >/dev/null; then
   echo "error: no sbatch here; use LOCAL=1 to run without Slurm" >&2; exit 1
 fi
 
-# Install the analysis packages once, here: jobs run with --no-sync, since compute
-# nodes may be offline and parallel tasks must not change the environment.
-uv run --group analysis python -c "import plotly, scipy"
+# Use the environment training already runs in, and never install anything: neither
+# this script nor its jobs call uv, so they cannot fill a quota with packages.
+VENV="${UV_PROJECT_ENVIRONMENT:-.venv}"
+for tool in python eval analyze; do
+  [[ -x "${VENV}/bin/${tool}" ]] || {
+    echo "error: ${VENV}/bin/${tool} not found. Set UV_PROJECT_ENVIRONMENT to the" \
+      "environment that training uses; nothing was installed or submitted." >&2; exit 1; }
+done
+export UV_PROJECT_ENVIRONMENT="${VENV}"
+"${VENV}/bin/python" -c 'import sys; from importlib.util import find_spec as f
+sys.exit(f("plotly") is None)' ||
+  echo "note: plotly is not installed, so runs/<run>/behaviour/ is skipped; the report is unaffected"
 
 mkdir -p "${OUT}/manifests"
 manifest="$(mktemp "${OUT}/manifests/$(date +%Y%m%d-%H%M%S)-XXXX")"

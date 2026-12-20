@@ -18,6 +18,7 @@ STAGE="$1" OUT="$2" MANIFEST="$3"
 shift 3
 
 cd "${SLURM_SUBMIT_DIR:-$(pwd)}"
+export PYTHONPATH="$PWD"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 UV=(uv run --no-sync)
 
@@ -55,7 +56,7 @@ fi
 
 missing_args=()
 [[ ${#missing[@]} -gt 0 ]] && missing_args=(--missing "${missing[@]}")
-"${UV[@]}" python analysis/compare_variants.py "${csvs[@]}" --out-dir "${OUT}" \
+"${UV[@]}" python -m algorithm_translation.analysis.compare_variants "${csvs[@]}" --out-dir "${OUT}" \
   --note "eval options: $*" ${missing_args[@]+"${missing_args[@]}"}
 
 for pair in "${pairs[@]}"; do

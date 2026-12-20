@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import numpy as np
 import plotly.graph_objects as go
-from common import (
+
+from algorithm_translation.analysis.common import (
     COLORS,
     DIVERGING,
     GRID,
@@ -16,7 +17,6 @@ from common import (
     rgba,
     write,
 )
-
 from algorithm_translation.evaluation.anytime import ERT_TARGETS
 
 

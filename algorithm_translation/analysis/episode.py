@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from common import GRID
-from geometry import cmaes_geometry
-from latent import encode_g, warp_invariance
 
+from algorithm_translation.analysis.common import GRID
+from algorithm_translation.analysis.geometry import cmaes_geometry
+from algorithm_translation.analysis.latent import encode_g, warp_invariance
 from algorithm_translation.cli import population_sizes
 from algorithm_translation.evaluation.anytime import ERT_TARGETS
 from algorithm_translation.evaluation.heldout import function_label, translate_with_action
