@@ -24,6 +24,8 @@ same way:
   covariance (CMA-ES, AMaLGaM), signed ``F diag(+1, -1, ...) F^T`` for BOBYQA's
   Hessian, which may be indefinite; omitted when the rank is 0 or the prior has no
   matrix (``uses_factor=False``);
+  With ``cov_residual="reshape"`` a covariance is stretched and narrowed instead
+  (``prior/residual.py``);
 * ``scalars`` (``n_scalar``,): global log-scale shifts.
 
 A translated state is normally decoded on the source's population and resized
@@ -55,6 +57,7 @@ from algorithm_translation.models.prior.cmaes import (
     prior_distribution,
 )
 from algorithm_translation.models.prior.eda import amalgam_from_action, umda_from_action
+from algorithm_translation.models.prior.residual import COV_RESIDUALS
 from algorithm_translation.models.prior.source import source_distribution, source_marginals
 from algorithm_translation.state.canonical import (
     CanonicalState,
@@ -66,6 +69,7 @@ from algorithm_translation.state.canonical import (
 )
 
 __all__ = [
+    "COV_RESIDUALS",
     "PRIORS",
     "PRIOR_BLEND",
     "Prior",
@@ -81,11 +85,9 @@ __all__ = [
 ]
 
 # build(state, ctx, shift, factor, scalars) -> raw specific fields; any block
-# may be None (no residual).
-Build = Callable[
-    [CanonicalState, NormContext, Tensor | None, Tensor | None, Tensor | None],
-    dict[str, Tensor],
-]
+# may be None (no residual). Targets with a full search covariance also take
+# ``cov_residual``.
+Build = Callable[..., dict[str, Tensor]]
 
 
 @dataclass(frozen=True)

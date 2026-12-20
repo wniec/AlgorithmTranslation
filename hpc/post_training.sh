@@ -1,0 +1,103 @@
+#!/bin/bash
+# Everything after training, for all finished models: evaluate each on the held-out
+# problems, analyze it, then compare all runs in one report.
+#
+#   hpc/post_training.sh [sbatch options...] [models...] [-- eval options...]
+#
+#   hpc/post_training.sh                                  # every model in models/
+#   hpc/post_training.sh models/MADDE_CMAES_grpo*_s?.pt   # only these
+#   hpc/post_training.sh --time=08:00:00 -- --switch-cdb 4 --reps 4
+#   LOCAL=1 hpc/post_training.sh -- --max-problems 10     # no Slurm, one by one
+#
+# Submits a job array (one task per model) and a report job that waits for it.
+# Rerun it any time: models already done with the same options are not evaluated
+# again (FORCE=1 redoes them), and the report covers all selected models.
+# sbatch options need the --name=value form.
+#
+# By default each model is evaluated at its own --switch-cdb. To compare variants
+# trained with different ones, fix it with `-- --switch-cdb C` (the report warns).
+#
+# Output, in OUT (default results/post_training):
+#   report.md, summary.csv   gain over the prior per run, pair, function, dimension
+#   runs/<run>/              figures and tables of one model, incl. behaviour/
+#   pairs/<A>_<B>/           all runs of a pair overlaid
+#   csv/<run>.csv            the episodes behind them
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+OUT="${OUT:-results/post_training}"
+# Must match training (hpc/train.slurm's --fe-multiplier).
+EVAL_ARGS=(--fe-multiplier 1000 --reps 2)
+
+sbatch_args=() models=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --) shift; EVAL_ARGS+=("$@"); break ;;
+    --array*|-a*|--dependency*|-d*) echo "error: $1 is set by this script" >&2; exit 2 ;;
+    -*) sbatch_args+=("$1") ;;
+    *) models+=("$1") ;;
+  esac
+  shift
+done
+if [[ ${#models[@]} -eq 0 ]]; then
+  shopt -s nullglob
+  models=(models/*.pt)
+fi
+
+selected=() todo=()
+for model in ${models[@]+"${models[@]}"}; do
+  run="$(basename "${model}" .pt)"
+  [[ "${run}" =~ _upd[0-9]+$ ]] && continue   # intermediate checkpoints
+  if [[ ! "${run}" =~ ^[A-Z]+_[A-Z]+_(ppo|grpo)(_|$) ]]; then
+    echo "skip ${model}: not named <A>_<B>_<ppo|grpo>..." >&2; continue
+  fi
+  [[ -f "${model}" ]] || { echo "error: no such model: ${model}" >&2; exit 2; }
+  selected+=("${model}")
+  done_file="${OUT}/runs/${run}/.done"
+  if [[ -z "${FORCE:-}" && "${done_file}" -nt "${model}" \
+        && "$(cat "${done_file}")" == "${EVAL_ARGS[*]}" ]]; then
+    echo "done already: ${run}"
+  else
+    todo+=("${model}")
+  fi
+done
+if [[ ${#selected[@]} -eq 0 ]]; then
+  echo "error: no finished models to analyze" >&2; exit 1
+fi
+if [[ -z "${LOCAL:-}" ]] && ! command -v sbatch >/dev/null; then
+  echo "error: no sbatch here; use LOCAL=1 to run without Slurm" >&2; exit 1
+fi
+
+# Install the analysis packages once, here: jobs run with --no-sync, since compute
+# nodes may be offline and parallel tasks must not change the environment.
+uv run --group analysis python -c "import plotly, scipy"
+
+mkdir -p "${OUT}/manifests"
+manifest="$(mktemp "${OUT}/manifests/$(date +%Y%m%d-%H%M%S)-XXXX")"
+printf '%s\n' "${selected[@]}" > "${manifest}.all"
+printf '%s\n' ${todo[@]+"${todo[@]}"} > "${manifest}"
+job=hpc/post_training.slurm
+echo "${#selected[@]} model(s), ${#todo[@]} to evaluate | eval options: ${EVAL_ARGS[*]}"
+
+if [[ -n "${LOCAL:-}" ]]; then
+  for ((i = 0; i < ${#todo[@]}; i++)); do
+    SLURM_ARRAY_TASK_ID=$i bash "${job}" eval "${OUT}" "${manifest}" "${EVAL_ARGS[@]}" \
+      || echo "FAILED: ${todo[$i]}" >&2
+  done
+  exec bash "${job}" report "${OUT}" "${manifest}.all" "${EVAL_ARGS[@]}"
+fi
+
+submit() { SLURM_SCRIPT="${job}" hpc/submit.sh --parsable ${sbatch_args[@]+"${sbatch_args[@]}"} "$@"; }
+dependency=()
+if [[ ${#todo[@]} -gt 0 ]]; then
+  id="$(submit --array="0-$((${#todo[@]} - 1))" --job-name=algoeval \
+    --output=logs/%x-%A_%a.out --error=logs/%x-%A_%a.err \
+    eval "${OUT}" "${manifest}" "${EVAL_ARGS[@]}")"
+  id="${id%%;*}"   # "<id>;<cluster>" on multi-cluster setups
+  echo "evaluation: job array ${id}"
+  # afterany: still report on the models that worked if some fail.
+  dependency=(--dependency="afterany:${id}")
+fi
+id="$(submit ${dependency[@]+"${dependency[@]}"} --job-name=algoreport \
+  report "${OUT}" "${manifest}.all" "${EVAL_ARGS[@]}")"
+echo "report: job ${id%%;*} -> ${OUT}/report.md"

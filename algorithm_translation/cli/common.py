@@ -17,9 +17,10 @@ from tqdm import tqdm
 from algorithm_translation.cli import ALGO_CHOICES, population_sizes
 from algorithm_translation.cli.scenario import add_scenario_args, split_from_args
 from algorithm_translation.evaluation.heldout import evaluate_heldout
-from algorithm_translation.models.prior import PRIORS
+from algorithm_translation.models.prior import COV_RESIDUALS, PRIORS
 from algorithm_translation.rl.env import TranslationEnv
 from algorithm_translation.seeding import Stream, derive_seed
+from algorithm_translation.state.schema import has_covariance
 from algorithm_translation.suite import IOHSuite, problem_dim
 from algorithm_translation.suite.mixtures import is_mixture
 from algorithm_translation.suite.rubber_ruler import is_rubber
@@ -128,6 +129,34 @@ def add_runtime_args(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--out", default=None)
+
+
+def add_covariance_args(p: argparse.ArgumentParser) -> None:
+    """The covariance part of the action, for targets with a full search covariance."""
+    p.add_argument("--cov-rank", type=int, default=4)
+    p.add_argument(
+        "--cov-residual",
+        choices=COV_RESIDUALS,
+        default="widen",
+        help="how the factor changes a search covariance: 'widen' only adds variance; "
+        "'reshape' can also narrow directions (needs --cov-rank >= 2 for that)",
+    )
+    p.add_argument(
+        "--cov-only",
+        action="store_true",
+        help="translate only the covariance; the mean, paths and scales stay at the "
+        "computed prior (the opposite ablation is --cov-rank 0)",
+    )
+
+
+def check_covariance_args(p: argparse.ArgumentParser, args) -> None:
+    """Reject covariance options that the target would silently ignore."""
+    if not (args.cov_only or args.cov_residual != "widen"):
+        return
+    if not has_covariance(args.algo_b):
+        p.error(f"--cov-only / --cov-residual need a target with a covariance, not {args.algo_b}")
+    if args.cov_rank < 1:
+        p.error("--cov-only / --cov-residual need --cov-rank >= 1")
 
 
 def add_zero_mean_arg(p: argparse.ArgumentParser) -> None:

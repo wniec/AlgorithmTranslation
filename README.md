@@ -85,7 +85,8 @@ For CMA-ES and BOBYQA (L-BFGS: only the two log-scales), the decoder head only p
 per-coordinate shift (mean / gradient), a low-rank factor added to the
 matrix (`--cov-rank`; PSD `F Fᵀ` for the covariance, signed `F·diag(+1, −1, …)·Fᵀ`
 for the Hessian, which may be indefinite, so it needs rank ≥ 2 to remove
-curvature) and two global log-scale shifts (step size and blend /
+curvature; `--cov-residual reshape` lets a covariance be narrowed too, and
+`--cov-only` leaves everything but the covariance at the prior) and two global log-scale shifts (step size and blend /
 curvature scale and radius), i.e. `(1 + rank)·D + 2` numbers. For CMA-ES it
 also sets the two evolution paths, one more value per coordinate each: `p_s` in
 CMA-ES's whitened units and `p_c` in units of `C`'s per-coordinate std (both
@@ -380,6 +381,25 @@ plus PNG when Chrome is available: `uv run --group analysis plotly_get_chrome`):
 | `geometry.html` | the decoded CMA-ES state vs the prior: step scale, eigenvalues, orientation, mean offset, evolution paths (CMA-ES target only) |
 | `latent.html` | the encoder's latent: PCA, distance to the training states vs gain, invariance to value rescaling, linear probes |
 | `summary.md`, `rows.csv`, `g_held.npy`, `g_train.npy` | the numbers, one row per episode, and the latents |
+
+### Everything after training, in one command
+
+```bash
+hpc/post_training.sh                                   # every finished model in models/
+hpc/post_training.sh models/MADDE_CMAES_grpo*_s?.pt    # a selection
+hpc/post_training.sh -- --switch-cdb 4                 # options after -- go to `eval`
+LOCAL=1 hpc/post_training.sh -- --max-problems 10      # without Slurm
+```
+
+Submits one evaluation task per model and a report job that waits for them, and
+writes to `results/post_training` (`OUT=...` changes it): `report.md` /
+`summary.csv` compare all runs (`analysis/compare_variants.py`: gain over the prior
+per seed, function and dimension, Wilcoxon tests with Holm correction, and how much of
+the gain comes from the points, the computed warm start and learning;
+`gain_sources.csv`),
+`runs/<run>/` holds each model's figures and `pairs/<A>_<B>/` the overlaid runs.
+Rerunning skips models already evaluated with the same options (`FORCE=1` redoes
+them).
 
 ## Layout
 

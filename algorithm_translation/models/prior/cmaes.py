@@ -27,6 +27,7 @@ import torch
 from torch import Tensor
 
 from algorithm_translation.models.norm import NormContext
+from algorithm_translation.models.prior.residual import apply_factor
 from algorithm_translation.models.prior.source import source_distribution
 from algorithm_translation.state.canonical import CanonicalState
 
@@ -86,6 +87,7 @@ def cmaes_specific(
     blend_logit: Tensor | None = None,
     p_c: Tensor | None = None,
     p_s: Tensor | None = None,
+    cov_residual: str = "widen",
 ) -> dict[str, Tensor]:
     """CMA-ES's specific fields from the computed prior, plus optional residuals.
 
@@ -93,7 +95,8 @@ def cmaes_specific(
     dimension), so they mean the same whether the swarm is wide or converged:
 
     * ``mean_shift`` (B, D): added to the mean, in units of ``tau``;
-    * ``factor`` (B, D, R): adds ``tau**2 * factor factor^T`` to the covariance;
+    * ``factor`` (B, D, R): adds ``tau**2 * factor factor^T`` to the covariance,
+      or stretches and narrows it with ``cov_residual="reshape"`` (``prior/residual.py``);
     * ``log_sigma`` (B,): multiplies the covariance by ``exp(2 * log_sigma)``;
     * ``blend_logit`` (B,): shifts the isotropic blend (``PRIOR_BLEND``, or
       ``SOURCE_BLEND`` for a source covariance) in logit space;
@@ -127,7 +130,7 @@ def cmaes_specific(
     sigma_cov = (1.0 - blend) * cov + blend * tau2.reshape(B, 1, 1) * eye
 
     if factor is not None:
-        sigma_cov = sigma_cov + tau2.reshape(B, 1, 1) * factor @ factor.transpose(-2, -1)
+        sigma_cov = apply_factor(sigma_cov, factor, tau2, cov_residual)
     if log_sigma is not None:
         scale2 = torch.exp(2.0 * log_sigma.clamp(-_MAX_LOG_SIGMA, _MAX_LOG_SIGMA))
         sigma_cov = sigma_cov * scale2.reshape(B, 1, 1)
@@ -155,11 +158,12 @@ def cmaes_from_action(
     shift: Tensor | None,
     factor: Tensor | None,
     scalars: Tensor | None,
+    cov_residual: str = "widen",
 ) -> dict[str, Tensor]:
     """``cmaes_specific`` from the decoder's action blocks: ``shift`` (B, D, 3)
     moves the mean (column 0) and sets the evolution paths ``p_c`` and ``p_s``
     (columns 1 and 2; a plain (B, D) shift moves only the mean), ``factor``
-    (B, D, R) widens the covariance, ``scalars`` (B, 2) are the log step-size
+    (B, D, R) changes the covariance (``cov_residual``), ``scalars`` (B, 2) are the log step-size
     and blend-logit shifts. ``None`` blocks leave the prior."""
     paths = None
     if shift is not None and shift.dim() == 3:
@@ -173,4 +177,5 @@ def cmaes_from_action(
         blend_logit=None if scalars is None else scalars[:, 1],
         p_c=None if paths is None else _PATH_STEP * paths[..., 0],
         p_s=None if paths is None else _PATH_STEP * paths[..., 1],
+        cov_residual=cov_residual,
     )

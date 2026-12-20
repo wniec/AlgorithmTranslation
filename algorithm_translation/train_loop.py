@@ -55,6 +55,8 @@ def translator_meta(pair: TranslatorPair) -> dict:
         "n_layers": len(enc.attn),
         "cov_rank": dec.cov_rank,
         "use_history": pair.use_history,
+        "cov_residual": pair.cov_residual,
+        "cov_only": pair.cov_only,
     }
 
 
@@ -72,6 +74,8 @@ def load_translator(path: str, device="cpu") -> TranslatorPair:
         n_layers=ckpt.get("n_layers", 2),
         cov_rank=ckpt.get("cov_rank", 4),
         use_history=ckpt.get("use_history", False),
+        cov_residual=ckpt.get("cov_residual", "widen"),
+        cov_only=ckpt.get("cov_only", False),
     )
     pair.load_state_dict(ckpt["state_dict"])
     pair.to(device)

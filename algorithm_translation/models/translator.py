@@ -38,11 +38,15 @@ class TranslatorPair(nn.Module):
         n_heads: int = 4,
         cov_rank: int = 4,
         use_history: bool = False,
+        cov_residual: str = "widen",
+        cov_only: bool = False,
     ):
         super().__init__()
         self.algo_a = algo_a
         self.algo_b = algo_b
         self.use_history = use_history
+        self.cov_residual = cov_residual
+        self.cov_only = cov_only
         self.encoders = nn.ModuleDict(
             {
                 a: StateEncoder(a, hidden, n_layers, n_heads, use_history=use_history)
@@ -50,10 +54,7 @@ class TranslatorPair(nn.Module):
             }
         )
         self.decoders = nn.ModuleDict(
-            {
-                algo_a: StateDecoder(algo_a, hidden, cov_rank),
-                algo_b: StateDecoder(algo_b, hidden, cov_rank),
-            }
+            {a: StateDecoder(a, hidden, cov_rank, cov_residual, cov_only) for a in (algo_a, algo_b)}
         )
 
     def zero_mean_init(self):
