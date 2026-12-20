@@ -114,3 +114,20 @@ def test_cli_writes_figures_and_summary(tmp_path):
             "summary.md", "runs.csv", "episodes.csv"} <= names
     labels = set(pd.read_csv(out / "episodes.csv")["label"])
     assert labels == {"e", "e#2"}  # the same file twice is not merged
+
+
+def test_warp_values_keeps_unevaluated_points_and_order():
+    """A switch inside the source's first population leaves values at inf; they
+    must not turn the warped values into NaN (which broke the decoded covariance)."""
+    import torch
+
+    from algorithm_translation.analysis.latent import warp_values
+    from algorithm_translation.state.canonical import CanonicalState
+
+    y = torch.tensor([3.0, float("inf"), 1.0, 2.0, float("inf")])
+    state = CanonicalState("UMDA", torch.zeros(5, 2), y, torch.zeros(2), torch.tensor(1.0), {}, {})
+    out = warp_values(state, 0)
+    assert torch.equal(torch.isinf(out.values), torch.isinf(y))
+    assert not torch.isnan(out.values).any()
+    assert torch.isfinite(out.best_y)
+    assert out.values[2] < out.values[3] < out.values[0]
