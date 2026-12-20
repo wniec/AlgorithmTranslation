@@ -176,3 +176,36 @@ def test_eval_analyze_runs_every_analysis_on_the_same_episodes(tmp_path):
     assert list(ev.problem_id) == list(beh.problem_id)
     for col in ("aocc_translated", "aocc_prior"):
         assert ev[col].tolist() == pytest.approx(beh[col].tolist())
+
+
+def test_references_are_the_optimizers_alone():
+    """source_only is the warmup run continued: at the switch it stands where the
+    hand-offs start. target_only is the training env's coldtarget run."""
+    from algorithm_translation.evaluation import heldout
+
+    seen = {}
+    original = heldout.run_references
+
+    def spy(sw, *args):
+        seen["sw"], seen["out"] = sw, original(sw, *args)
+        return seen["out"]
+
+    pid = build_problem_ids({10}, dims=[3], instances=[1])[0]
+    kw = {"fe_multiplier": 300, "n_individuals": 12, "seed": 0, "problem_idx": 0}
+    plain = evaluate_problem(_pair(), "PSO", "CMAES", pid, IOHSuite(), **kw)
+    assert "aocc_source_only" not in plain
+    heldout.run_references = spy
+    try:
+        row = evaluate_problem(_pair(), "PSO", "CMAES", pid, IOHSuite(), references=True, **kw)
+    finally:
+        heldout.run_references = original
+    sw, out = seen["sw"], seen["out"]
+    for k in heldout.REFERENCES:
+        assert len(out[k]["y_history"]) == sw.max_fe
+        assert 0.0 <= row[f"aocc_{k}"] <= 1.0
+    before = out["source_only"]["y_history"][: sw.n_fe].min()
+    assert math.isclose(before, sw.best_y, rel_tol=1e-5)
+    assert math.isclose(
+        row["aocc_translated"] - row["aocc_target_only"], row["reward_coldtarget"], abs_tol=1e-6
+    )
+    assert "win_rate/aocc_vs_source_only" in heldout_metrics([row])

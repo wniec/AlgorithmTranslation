@@ -12,6 +12,7 @@ from algorithm_translation.analysis.common import (
     GRID,
     HANDOFFS,
     INK_PRIMARY,
+    REFERENCES,
     figure,
     hline,
     rgba,
@@ -31,7 +32,7 @@ def fig_dynamics(df, trajs, out_dir):
         2,
         2,
         [
-            "Convergence after the switch (median; IQR band: translated)",
+            "Convergence after the switch (median; band: IQR; dashed: no switch)",
             "Transient: first 20% of the budget",
             "ERT speedup over the prior (>1 = faster)",
             "Win rate vs prior, function × dimension",  # noqa: RUF001
@@ -43,7 +44,8 @@ def fig_dynamics(df, trajs, out_dir):
     # (1) convergence curves: median fraction of log-gap closed vs budget, with
     # an IQR band and a direct label at each line's end.
     zc = int(GRID * 0.2)
-    for k in HANDOFFS:
+    for k in HANDOFFS + REFERENCES:
+        line = {"color": COLORS[k], "width": 2, "dash": "dash" if k in REFERENCES else "solid"}
         cs = [t["curves"][k] for t in trajs if k in t["curves"]]
         if not cs:
             continue
@@ -69,7 +71,7 @@ def fig_dynamics(df, trajs, out_dir):
                 y=med,
                 name=k,
                 legendgroup=k,
-                line={"color": COLORS[k], "width": 2},
+                line=line,
                 hovertemplate=f"{k}<br>budget %{{x:.2f}}<br>closed %{{y:.3f}}<extra></extra>",
             ),
             row=1,
@@ -94,15 +96,15 @@ def fig_dynamics(df, trajs, out_dir):
                 name=k,
                 legendgroup=k,
                 showlegend=False,
-                line={"color": COLORS[k], "width": 2},
+                line=line,
                 hovertemplate=f"{k}<br>budget %{{x:.3f}}<br>closed %{{y:.3f}}<extra></extra>",
             ),
             row=1,
             col=2,
         )
-    fig.update_xaxes(title_text="budget fraction after the switch", range=[0, 1.12], row=1, col=1)
+    fig.update_xaxes(title_text="fraction of the total budget", range=[0, 1.12], row=1, col=1)
     fig.update_yaxes(title_text="log-gap closed vs switch [0, 1]", row=1, col=1)
-    fig.update_xaxes(title_text="budget fraction after the switch", row=1, col=2)
+    fig.update_xaxes(title_text="fraction of the total budget", row=1, col=2)
     fig.update_yaxes(title_text="log-gap closed", row=1, col=2)
 
     # (3) ERT speedup over prior per precision target.

@@ -181,12 +181,21 @@ def load_wandb_run(run_path: str, label: str | None = None) -> Run:
 # --------------------------------------------------------------------------- #
 
 
+def add_references(df: pd.DataFrame) -> pd.DataFrame:
+    """Fill in the runs without a switch for CSVs written before they were saved:
+    ``target_only`` follows from ``reward_coldtarget``; ``source_only`` was never run,
+    so it stays missing (NaN) until the model is evaluated again."""
+    if "aocc_target_only" not in df and {"aocc_translated", "reward_coldtarget"} <= set(df):
+        df = df.assign(aocc_target_only=df["aocc_translated"] - df["reward_coldtarget"])
+    return df
+
+
 def load_episodes(paths: list[str], labels: list[str] | None = None) -> pd.DataFrame:
     """Concatenate eval CSVs, adding ``label`` (the file name unless given),
     ``direction`` and the per-episode differences used by the summaries."""
     frames = []
     for i, path in enumerate(paths):
-        df = pd.read_csv(path)
+        df = add_references(pd.read_csv(path))
         label = labels[i] if labels and i < len(labels) else os.path.splitext(
             os.path.basename(path)
         )[0]

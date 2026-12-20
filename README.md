@@ -321,7 +321,11 @@ the best objective reached by each:
 
 - **translated** — source state run through the trained translator;
 - **lossy** — carry only the shared population (current default);
-- **cold** — fresh target, ignores the source.
+- **cold** — fresh target, ignores the source, with only the budget left.
+
+Two runs without a switch are scored on the same evaluations after the switch:
+**source_only** (the same source run, not stopped) and **target_only** (the target
+from the first evaluation, with the full budget).
 
 Success = translated ≥ lossy on average.
 
@@ -367,8 +371,8 @@ Output, in `--out-dir` (default `analysis/out`, git-ignored):
 | `eval_curves.png` | checkpoint evals over training: gain over the prior, win rates, precision; held-out solid, held-in (`--eval-train-problems`) dashed |
 | `by_function_<run>_<split>.png` | gain over the prior per BBOB function × checkpoint |
 | `episodes_gain.png` | per function: every episode's AOCC gain over the prior, mean and 95% CI (over problems) |
-| `episodes_outcomes.png` | win / tie / loss shares against the prior, lossy and cold hand-offs |
-| `episodes_precision.png` | final log10 precision of each hand-off |
+| `episodes_outcomes.png` | win / tie / loss shares against the prior, lossy and cold hand-offs and each optimizer alone |
+| `episodes_precision.png` | final log10 precision of each hand-off and each optimizer alone |
 | `summary.md`, `runs.csv`, `episodes.csv` | the numbers: last and best checkpoint per run, per-function episode statistics |
 
 `uv run eval --analyze DIR` writes the above to `DIR`, and to `DIR/behaviour` the
@@ -396,7 +400,8 @@ writes to `results/post_training` (`OUT=...` changes it): `report.md` /
 `summary.csv` compare all runs (`algorithm_translation/analysis/compare_variants.py`:
 gain over the prior per seed, function and dimension, Wilcoxon tests with Holm correction, and how much of
 the gain comes from the points, the computed warm start and learning;
-`gain_sources.csv`),
+`gain_sources.csv`), and whether switching beats either optimizer alone
+(`versus_alone.csv`),
 `runs/<run>/` holds each model's figures and `pairs/<A>_<B>/` the overlaid runs.
 Rerunning skips models already evaluated with the same options (`FORCE=1` redoes
 them).

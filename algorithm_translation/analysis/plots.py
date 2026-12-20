@@ -271,7 +271,11 @@ def plot_episode_gain(df: pd.DataFrame, summary: pd.DataFrame, path: str) -> str
 def plot_episode_outcomes(df: pd.DataFrame, path: str) -> str | None:
     """Win / tie / loss shares of the translated hand-off against each
     baseline hand-off, by AOCC."""
-    baselines = [b for b in ("prior", "lossy", "cold") if f"aocc_{b}" in df]
+    baselines = [
+        b
+        for b in ("prior", "lossy", "cold", "source_only", "target_only")
+        if f"aocc_{b}" in df
+    ]
     if df.empty or "aocc_translated" not in df or not baselines:
         return None
     panels = _panels(df)
@@ -279,7 +283,11 @@ def plot_episode_outcomes(df: pd.DataFrame, path: str) -> str | None:
                              + 1.3), squeeze=False, sharey=True)
     for ax, (label, direction, g) in zip(axes[0], panels, strict=True):
         for j, b in enumerate(baselines):
-            out = outcome(g["aocc_translated"], g[f"aocc_{b}"]).value_counts(normalize=True)
+            known = g[g[f"aocc_{b}"].notna()]  # older CSVs lack some baselines
+            if known.empty:
+                continue
+            out = outcome(known["aocc_translated"], known[f"aocc_{b}"])
+            out = out.value_counts(normalize=True)
             left = 0.0
             for kind, c in (("win", GOOD), ("tie", NEUTRAL), ("loss", BAD)):
                 w = float(out.get(kind, 0.0))
@@ -302,7 +310,11 @@ def plot_episode_outcomes(df: pd.DataFrame, path: str) -> str | None:
 def plot_episode_precision(df: pd.DataFrame, path: str) -> str | None:
     """Distribution of the final log10 precision (best - optimum) per
     hand-off; lower is better."""
-    handoffs = [k for k in ("translated", "prior", "lossy", "cold") if f"best_{k}" in df]
+    handoffs = [
+        k
+        for k in ("translated", "prior", "lossy", "cold", "source_only", "target_only")
+        if f"best_{k}" in df
+    ]
     if df.empty or not handoffs or "optimum" not in df or not np.isfinite(df["optimum"]).any():
         return None
     panels = _panels(df)
@@ -310,7 +322,9 @@ def plot_episode_precision(df: pd.DataFrame, path: str) -> str | None:
                              sharey=True)
     for ax, (label, direction, g) in zip(axes[0], panels, strict=True):
         g = g[np.isfinite(g["optimum"])]
-        data = [np.log10(np.maximum(g[f"best_{k}"] - g["optimum"], 1e-8)) for k in handoffs]
+        data = [
+            np.log10(np.maximum(g[f"best_{k}"] - g["optimum"], 1e-8)).dropna() for k in handoffs
+        ]
         bp = ax.boxplot(data, patch_artist=True, widths=0.55, showfliers=False,
                         medianprops={"color": TEXT, "linewidth": 1.5})
         for i, patch in enumerate(bp["boxes"]):
@@ -320,7 +334,7 @@ def plot_episode_precision(df: pd.DataFrame, path: str) -> str | None:
         for i, d in enumerate(data):
             ax.scatter(np.full(len(d), i + 1) + np.random.default_rng(i).uniform(-0.15, 0.15,
                        len(d)), d, s=6, color=color(i), alpha=0.5, linewidths=0)
-        ax.set_xticks(range(1, len(handoffs) + 1), handoffs)
+        ax.set_xticks(range(1, len(handoffs) + 1), [k.replace("_", "\n") for k in handoffs])
         ax.set_ylabel("log10(best - optimum), floor -8")
         ax.grid(axis="x", visible=False)
         ax.set_title(f"{label}: {direction.replace('_to_', ' → ')}")

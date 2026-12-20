@@ -8,7 +8,10 @@ hand-offs (see ``algorithm_translation.evaluation.heldout``):
 
 * **translated** — the source state run through the trained translator;
 * **lossy**      — only the shared population (positions / values / best);
-* **cold**       — a fresh target that ignores the source.
+* **cold**       — a fresh target that ignores the source, with the budget left.
+
+Two runs without a switch show whether switching pays off at all: **source_only**
+(the source run simply goes on) and **target_only** (the target from the start).
 
 Reports the best objective value each hand-off reaches. Success = translated is
 at least as good as lossy on average. With ``--save results/run.csv`` every
@@ -39,6 +42,7 @@ from algorithm_translation.cli import ALGO_CHOICES, analyze, make_parser, popula
 from algorithm_translation.cli.scenario import add_scenario_args, resolve_test_ids
 from algorithm_translation.evaluation.heldout import (
     HANDOFFS,
+    REFERENCES,
     evaluate_heldout,
     function_label,
     heldout_metrics,
@@ -57,9 +61,10 @@ def summarize(rows, source, target):
     if not rows:
         print("no evaluable problems")
         return
-    best = {k: np.array([r[f"best_{k}"] for r in rows]) for k in HANDOFFS}
+    runs = [k for k in HANDOFFS + REFERENCES if f"best_{k}" in rows[0]]
+    best = {k: np.array([r[f"best_{k}"] for r in rows]) for k in runs}
     print(f"\n=== {source} -> {target}  ({len(rows)} problems) ===")
-    for k in HANDOFFS:
+    for k in runs:
         print(f"  {k:11s} best_y: mean={best[k].mean():.4g}  median={np.median(best[k]):.4g}")
     # Lower best_y is better. Win = translated strictly better than lossy.
     wins = int((best["translated"] < best["lossy"]).sum())
@@ -73,6 +78,12 @@ def summarize(rows, source, target):
             f"win_rate={m['win_rate/aocc_vs_prior']:.3f}  "
             f"ties={m['tie_rate/aocc_vs_prior']:.3f}"
         )
+        for k in REFERENCES:
+            if f"win_rate/aocc_vs_{k}" in m:
+                gain = np.mean([r["aocc_translated"] - r[f"aocc_{k}"] for r in rows])
+                print(
+                    f"  AOCC vs {k}: gain={gain:+.4f}  win_rate={m[f'win_rate/aocc_vs_{k}']:.3f}"
+                )
         fns = sorted({k.split("/")[1] for k in m if k.startswith("by_fn/")})
         for f in fns:
             print(
@@ -215,6 +226,7 @@ def main(argv=None):
         progress=True,
         switch_cdb=switch_cdb,
         seed_reps=args.reps,
+        references=True,
     )
     for (source, target), r in rows.items():
         summarize(r, source, target)

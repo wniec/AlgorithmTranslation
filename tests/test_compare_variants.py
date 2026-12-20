@@ -59,3 +59,21 @@ def test_cli_writes_the_split(tmp_path, monkeypatch):
     cv.main()
     assert "Where the gain comes from" in (tmp_path / "out" / "report.md").read_text()
     assert len(pd.read_csv(tmp_path / "out" / "gain_sources.csv")) == 1
+
+
+def test_versus_alone(tmp_path):
+    path = _csv(tmp_path / "a.csv", 0.0, 0.0)
+    df = pd.read_csv(path)
+    df["reward_coldtarget"] = 0.02  # an older CSV: target_only follows from this
+    df.to_csv(path, index=False)
+    old = cv.versus_alone(cv.load([path])).iloc[0]
+    assert old["vs_target_only"] == pytest.approx(0.02) and old["win_target_only"] == 1.0
+    assert np.isnan(old["vs_source_only"]) and np.isnan(old["beats_both"])
+    loaded = cv.load([path])
+    assert "source_only` is missing for" in cv.report(loaded, cv.summarize(loaded), "", [])
+
+    df["aocc_source_only"] = df["aocc_translated"] + np.where(df["function"] == "f1", 0.1, -0.1)
+    df.to_csv(path, index=False)
+    new = cv.versus_alone(cv.load([path])).iloc[0]
+    assert new["vs_source_only"] == pytest.approx(0.05)
+    assert new["win_source_only"] == new["beats_both"] == 0.75

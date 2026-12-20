@@ -6,7 +6,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from algorithm_translation.analysis.common import HANDOFFS
+from algorithm_translation.analysis.common import HANDOFFS, REFERENCES
 from algorithm_translation.evaluation.anytime import ERT_TARGETS
 from algorithm_translation.evaluation.heldout import heldout_metrics
 
@@ -24,6 +24,8 @@ def holistic_tables(df: pd.DataFrame) -> str:
             "reward/relative",
             "win_rate/aocc_vs_prior",
             "tie_rate/aocc_vs_prior",
+            "win_rate/aocc_vs_source_only",
+            "win_rate/aocc_vs_target_only",
             "win_rate/translated_vs_lossy",
             "win_rate/translated_vs_cold",
             "win_rate/translated_vs_prior",
@@ -31,6 +33,8 @@ def holistic_tables(df: pd.DataFrame) -> str:
             "log10_prec/prior",
             "log10_prec/lossy",
             "log10_prec/cold",
+            "log10_prec/source_only",
+            "log10_prec/target_only",
         ):
             if k in m:
                 lines.append(f"| {k} | {m[k]:+.4f} |")
@@ -49,17 +53,18 @@ def holistic_tables(df: pd.DataFrame) -> str:
 def ert_table(trajs: list) -> str:
     """FE-to-target (budget fraction) and success rate per hand-off, plus
     translated speedup over prior (prior median / translated median)."""
+    runs = HANDOFFS + REFERENCES
     lines = ["\n## ERT-style FE-to-target (post-switch, budget fraction)\n"]
     lines.append(
         "Median budget fraction to reach each precision target (lower = "
         "faster), success rate in (), and translated speedup over prior.\n"
     )
-    head = " | ".join(HANDOFFS)
+    head = " | ".join(runs)
     lines.append(f"| target | {head} | speedup vs prior |")
-    lines.append("|---|" + "---|" * (len(HANDOFFS) + 1))
+    lines.append("|---|" + "---|" * (len(runs) + 1))
     for tau in ERT_TARGETS:
         cell = {}
-        for k in HANDOFFS:
+        for k in runs:
             vals = np.array([t["ttt"][k][float(tau)] for t in trajs if k in t["ttt"]], dtype=float)
             succ = np.isfinite(vals).mean() if len(vals) else 0.0
             med = np.nanmedian(vals) if np.isfinite(vals).any() else float("nan")
@@ -70,7 +75,7 @@ def ert_table(trajs: list) -> str:
             f"{cell[k][0]:.3f} ({cell[k][1]:.0%})"
             if np.isfinite(cell[k][0])
             else f"- ({cell[k][1]:.0%})"
-            for k in HANDOFFS
+            for k in runs
         )
         lines.append(
             f"| {tau:.0e} | {row} | {speed:.2f}x |"

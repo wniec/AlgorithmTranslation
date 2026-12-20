@@ -131,3 +131,31 @@ def test_warp_values_keeps_unevaluated_points_and_order():
     assert not torch.isnan(out.values).any()
     assert torch.isfinite(out.best_y)
     assert out.values[2] < out.values[3] < out.values[0]
+
+
+def test_behaviour_episode_matches_the_evaluation():
+    """The behaviour analysis re-runs the evaluation's episodes: every score must be
+    the same, also when the source hands over fewer points than the target takes."""
+    import pytest
+    import torch
+
+    pytest.importorskip("plotly")
+    from algorithm_translation.analysis.episode import run_episode
+    from algorithm_translation.evaluation.heldout import evaluate_problem
+    from algorithm_translation.models.translator import TranslatorPair
+    from algorithm_translation.suite import IOHSuite
+
+    torch.manual_seed(0)
+    pair = TranslatorPair("PSO", "CMAES").eval()
+    kw = {"fe_multiplier": 200, "seed": 0, "problem_idx": 0, "switch_cdb": 1.0}
+    pid, suite = "bbob_f010_i01_d03", IOHSuite()
+    ev = evaluate_problem(
+        pair, "PSO", "CMAES", pid, suite,
+        n_individuals=6, n_individuals_target=12, references=True, **kw,
+    )  # fmt: skip
+    row, traj = run_episode(
+        pair, "PSO", "CMAES", pid, suite, n_src=6, n_tgt=12, seed_rep=0, **kw
+    )
+    for k in (k for k in ev if k.startswith(("aocc_", "best_"))):
+        assert row[k] == pytest.approx(ev[k], abs=1e-9), k
+    assert set(traj["curves"]) >= {"source_only", "target_only"}
