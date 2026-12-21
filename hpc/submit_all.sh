@@ -8,6 +8,9 @@
 # --use-history trains every pair with the source's evaluation history as extra
 # encoder input; those runs are tagged "hist" (e.g. MADDE_CMAES_grpo_hist_s1),
 # so they don't overwrite the plain runs.
+#
+# All of them go to models/sweeps/pairs/ (hpc/pair_runner.sh); analyze them with
+# SWEEP=pairs hpc/post_training.sh, which writes to results/sweeps/pairs/.
 set -euo pipefail
 dir="$(dirname "$0")/pairs"
 

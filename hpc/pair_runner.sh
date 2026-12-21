@@ -7,6 +7,10 @@
 # Runner arguments are sbatch options; after a `--` they are train options, which
 # come last and so override PAIR_ARGS, e.g. hpc/pairs/MADDE_CMAES.sh --array=1-3 -- --cov-rank 8
 # TRAINER=ppo|grpo (default grpo) picks the trainer.
+# Checkpoints go to models/sweeps/pairs/ (the pairs sweep; hpc/submit_all.sh runs
+# all of them) unless MODEL_DIR is set, as hpc/sweeps/ scripts do for theirs.
+
+export MODEL_DIR="${MODEL_DIR:-models/sweeps/pairs}"
 
 SBATCH_ARGS=() EXTRA_TRAIN_ARGS=()
 while [[ $# -gt 0 ]]; do

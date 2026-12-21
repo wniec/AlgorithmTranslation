@@ -8,6 +8,13 @@
 #   hpc/post_training.sh models/MADDE_CMAES_grpo*_s?.pt   # only these
 #   hpc/post_training.sh --time=08:00:00 -- --switch-cdb 4 --reps 4
 #   LOCAL=1 hpc/post_training.sh -- --max-problems 10     # no Slurm, one by one
+#   SWEEP=pairs hpc/post_training.sh                      # one sweep's models
+#   SWEEP=MADDE_CMAES_grid hpc/post_training.sh -- --switch-cdb 4   # figures per model
+#
+# Sweeps: SWEEP=<name> takes the models in models/sweeps/<name>/ (where the
+# sweep scripts save them: pairs, MADDE_CMAES_grid) and writes
+# to results/sweeps/<name>/ (OUT still overrides it). With no SWEEP and no models
+# given, it takes models/*.pt as before. SWEEP=list prints the sweeps found.
 #
 # Submits a job array (one task per model) and a report job that waits for it.
 # Rerun it any time: models already done with the same options are not evaluated
@@ -18,7 +25,7 @@
 # By default each model is evaluated at its own --switch-cdb. To compare variants
 # trained with different ones, fix it with `-- --switch-cdb C` (the report warns).
 #
-# Output, in OUT (default results/post_training):
+# Output, in OUT (default results/post_training, or results/sweeps/<SWEEP>):
 #   report.md, *.csv         gain over the prior per run, pair, function, dimension
 #   runs/<run>/              figures and tables of one model (behaviour/ needs plotly)
 #   pairs/<A>_<B>/           all runs of a pair overlaid
@@ -26,6 +33,21 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+SWEEP="${SWEEP:-}"
+if [[ "${SWEEP}" == list ]]; then
+  shopt -s nullglob
+  for d in models/sweeps/*/; do
+    n=0
+    for m in "${d}"*.pt; do [[ "${m}" =~ _upd[0-9]+\.pt$ ]] || n=$((n + 1)); done
+    echo "$(basename "${d}"): ${n} model(s) -> results/sweeps/$(basename "${d}")"
+  done
+  exit 0
+fi
+if [[ -n "${SWEEP}" ]]; then
+  [[ -d "models/sweeps/${SWEEP}" ]] || {
+    echo "error: no models/sweeps/${SWEEP}/ (SWEEP=list shows the sweeps)" >&2; exit 2; }
+  OUT="${OUT:-results/sweeps/${SWEEP}}"
+fi
 OUT="${OUT:-results/post_training}"
 # Must match training (hpc/train.slurm's --fe-multiplier).
 EVAL_ARGS=(--fe-multiplier 1000 --reps 2)
@@ -42,7 +64,11 @@ while [[ $# -gt 0 ]]; do
 done
 if [[ ${#models[@]} -eq 0 ]]; then
   shopt -s nullglob
-  models=(models/*.pt)
+  if [[ -n "${SWEEP}" ]]; then
+    models=(models/sweeps/"${SWEEP}"/*.pt)
+  else
+    models=(models/*.pt)
+  fi
 fi
 
 selected=() todo=()

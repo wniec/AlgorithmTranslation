@@ -406,6 +406,25 @@ the gain comes from the points, the computed warm start and learning;
 Rerunning skips models already evaluated with the same options (`FORCE=1` redoes
 them).
 
+### Sweeps
+
+Each sweep keeps its models in `models/sweeps/<sweep>/` and its results in
+`results/sweeps/<sweep>/`:
+
+| sweep | trained by | analyzed by |
+|---|---|---|
+| `pairs` | `hpc/submit_all.sh`, or one `hpc/pairs/<A>_<B>.sh` | `SWEEP=pairs hpc/post_training.sh` |
+| `MADDE_CMAES_grid` | `hpc/sweeps/MADDE_CMAES.sh` (`--switch-cdb` × `--cov-rank`) | `hpc/sweeps/eval_MADDE_CMAES.sh`, then `... report` |
+
+`SWEEP=list hpc/post_training.sh` lists the sweeps found. `--use-history` runs carry
+a `_hist` tag in the same folder. A plain `hpc/submit.sh` run still goes to `models/`.
+The grid sweep trains every `CDB_VALUES` × `RANK_VALUES` cell (default 6 × 5, × 3
+seeds = 90 jobs; `DRY_RUN=1` lists them). Its runs were trained on different switch
+points, so their own evals don't compare: `eval_MADDE_CMAES.sh` scores every model at
+the same `EVAL_CDBS`, and `report` writes one comparison per eval cdb
+(`results/sweeps/MADDE_CMAES_grid/evalcdb<c>/`) and `grid.md`, the gain over the prior
+as a cdb × rank table.
+
 ## Layout
 
 ```
