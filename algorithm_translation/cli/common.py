@@ -277,6 +277,7 @@ def build_split(args) -> tuple[list[str], list[str]]:
     print(
         f"scenario={args.scenario}"
         + (f" ({args.split})" if args.scenario == "lopo" else "")
+        + (f" fold {args.fold}/{args.n_folds}" if getattr(args, "split", None) == "cv" else "")
         + f" | {len(train_ids)} train / {len(test_ids)} held-out problems"
         + (f" ({n_mix} train mixtures)" if (n_mix := sum(map(is_mixture, train_ids))) else "")
         + (f" ({n_rr} rubber-ruler copies)" if (n_rr := sum(map(is_rubber, train_ids))) else "")

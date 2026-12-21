@@ -249,7 +249,8 @@ Either checkpoint is consumed directly by `uv run eval`
 
 **Train/test scenario** (both trainers, `--scenario`): every run is either
 `lopo` (**leave-some-problems-out**, default: held-out BBOB *functions*, chosen
-by `--split easy|hard|random`; instances are ignored, both sides use all 15
+by `--split easy|hard|random|cv`, where `cv` holds out fold `--fold` of `--n-folds`
+(default 3, stratified by BBOB group, seeded by `--split-seed`); instances are ignored, both sides use all 15
 unless `--instances` restricts them) or `loio` (**leave-some-instances-out**: the
 same functions, `--functions` default all 24, trained on `--instances`, default
 1-5 and 71-75, and tested on the held-out `--test-instances`, default 76-80). Envs only ever see the train problems; the split
@@ -424,6 +425,15 @@ points, so their own evals don't compare: `eval_MADDE_CMAES.sh` scores every mod
 the same `EVAL_CDBS`, and `report` writes one comparison per eval cdb
 (`results/sweeps/MADDE_CMAES_grid/evalcdb<c>/`) and `grid.md`, the gain over the prior
 as a cdb × rank table.
+
+By default (`CV_FOLDS=3`) a cell's three runs are a 3-fold cross-validation over BBOB
+functions: run `_s<k>` trains with `--split cv --fold <k-1>` (folds stratified by BBOB
+group, the same for every cell), so the three models together are tested on all 24
+functions, each by a model that never trained on it. `CV_FOLDS=0` goes back to the
+fixed lopo split with three seeds. The report tests the gain over the prior with
+functions as samples (`p_fn_holm`) and every cell against `GRID_REFERENCE` (default
+`cdb4_rank4`, the pair's current setting) with a paired Wilcoxon test over functions,
+Holm-corrected (`versus_reference.csv`; marked ▲/▼ in `grid.md`).
 
 ## Layout
 

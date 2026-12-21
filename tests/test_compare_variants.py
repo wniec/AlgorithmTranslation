@@ -77,3 +77,65 @@ def test_versus_alone(tmp_path):
     new = cv.versus_alone(cv.load([path])).iloc[0]
     assert new["vs_source_only"] == pytest.approx(0.05)
     assert new["win_source_only"] == new["beats_both"] == 0.75
+
+
+def _fold_csv(path, functions, learned, seed=0):
+    """Rows for one cross-validation fold: only ``functions`` are held out."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    for f in functions:
+        for i in range(2):
+            prior = rng.uniform(0.3, 0.5)
+            rows.append(
+                {
+                    "source": "MADDE",
+                    "target": "CMAES",
+                    "problem_id": f"f{f}_i{i}_d02",
+                    "function": f"f{f:02d}",
+                    "dim": 2,
+                    "best_after_warmup": f + 0.1 * i,
+                    "aocc_cold": prior - 0.2,
+                    "aocc_lossy": prior - 0.1,
+                    "aocc_prior": prior,
+                    "aocc_translated": prior + learned(f),
+                }
+            )
+    pd.DataFrame(rows).to_csv(path, index=False)
+    return str(path)
+
+
+def _cv_runs(tmp_path, variant, learned):
+    folds = [range(1, 9), range(9, 17), range(17, 25)]
+    return [
+        _fold_csv(tmp_path / f"{variant}_s{k + 1}.csv", fold, learned, seed=k)
+        for k, fold in enumerate(folds)
+    ]
+
+
+def test_cv_folds_are_not_flagged_and_tests_use_functions(tmp_path):
+    good = _cv_runs(tmp_path, "good", lambda f: 0.01 + 0.001 * (f % 3))
+    ref = _cv_runs(tmp_path, "ref", lambda f: 0.002 * ((f % 2) - 0.5))
+    df = cv.load(good + ref)
+    assert cv.mismatched_pairs(df) == []  # folds differ, but each fold agrees
+    s = cv.summarize(df).set_index("variant")
+    assert s.loc["good", "functions_improved"] == "24/24"
+    assert s.loc["good", "p_fn_holm"] < 1e-3  # 24 positive functions
+    assert s.loc["ref", "p_fn_holm"] > 0.5  # half up, half down
+    v = cv.versus_reference(df, "ref").set_index("variant")
+    assert v.loc["good", "functions"] == 24 and v.loc["good", "diff_vs_ref"] > 0
+    assert v.loc["good", "p_vs_ref_holm"] < 1e-3
+
+
+def test_mismatch_within_a_seed_is_flagged(tmp_path):
+    a = _fold_csv(tmp_path / "a_s1.csv", range(1, 9), lambda f: 0.01)
+    b = _fold_csv(tmp_path / "b_s1.csv", range(9, 17), lambda f: 0.01)
+    assert cv.mismatched_pairs(cv.load([a, b])) == ["MADDE->CMAES"]
+
+
+def test_cli_reference_section(tmp_path, monkeypatch):
+    runs = _cv_runs(tmp_path, "good", lambda f: 0.01) + _cv_runs(tmp_path, "ref", lambda f: 0.0)
+    out = tmp_path / "out"
+    monkeypatch.setattr("sys.argv", ["x", *runs, "--out-dir", str(out), "--reference", "ref"])
+    cv.main()
+    assert "Versus the reference `ref`" in (out / "report.md").read_text()
+    assert (out / "versus_reference.csv").exists()

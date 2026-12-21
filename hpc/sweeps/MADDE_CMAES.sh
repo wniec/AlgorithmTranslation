@@ -14,10 +14,15 @@
 # encoder input; its runs are tagged _hist (e.g. ..._cdb4_rank2_hist_s1), so they
 # sit next to the plain ones and eval_MADDE_CMAES.sh picks them up too.
 #
-# Seeds: --array=1-3 by default (pass your own --array to change it); results
-# differ a lot between seeds, so one seed per cell cannot rank them.
-# Runs are named MADDE_CMAES_grpo_cdb<c>_rank<r>_s<seed> and saved to
-# models/sweeps/MADDE_CMAES_grid/.
+# Cross-validation: the CV_FOLDS (default 3) runs of a cell are the folds of a
+# k-fold cross-validation over BBOB functions (hpc/train.slurm: task s trains on
+# fold (s-1) mod CV_FOLDS of `--split cv`, stratified by BBOB group). Each run
+# holds out a different third of the functions, so together they test on all 24,
+# each function by a model that never trained on it. Every cell uses the same
+# folds, so cells stay comparable problem by problem. --array=1-CV_FOLDS by
+# default; CV_FOLDS=0 goes back to the pair's fixed lopo split with plain seeds.
+# Runs are named MADDE_CMAES_grpo_cdb<c>_rank<r>_s<seed> (seed s = fold s-1) and
+# saved to models/sweeps/MADDE_CMAES_grid/.
 #
 # The checkpoint evaluation in W&B uses each run's own --switch-cdb, so it does
 # not compare different cdb values on the same problems. Compare them with
@@ -37,8 +42,12 @@ for a in "$@"; do
     sbatch_args+=("${a}")
   fi
 done
+export CV_FOLDS="${CV_FOLDS:-3}"
 if [[ ! " ${sbatch_args[*]-} " =~ " --array" ]]; then
-  sbatch_args+=(--array=1-3)
+  sbatch_args+=(--array=1-$(( CV_FOLDS > 0 ? CV_FOLDS : 3 )))
+elif [[ "${CV_FOLDS}" != 0 && ! " ${sbatch_args[*]} " =~ " --array=1-${CV_FOLDS} " ]]; then
+  echo "warning: with CV_FOLDS=${CV_FOLDS}, --array=1-${CV_FOLDS} runs each fold once;" \
+    "other arrays skip or repeat folds" >&2
 fi
 export MODEL_DIR="models/sweeps/MADDE_CMAES_grid"
 
@@ -53,4 +62,4 @@ for c in ${CDB_VALUES}; do
       --switch-cdb "${c}" --cov-rank "${r}" ${extra[@]+"${extra[@]}"}
   done
 done
-echo "${n} cell(s) x ${sbatch_args[*]} -> ${MODEL_DIR}/${DRY_RUN:+ (dry run, nothing submitted)}"
+echo "${n} cell(s) x ${sbatch_args[*]} (CV_FOLDS=${CV_FOLDS}) -> ${MODEL_DIR}/${DRY_RUN:+ (dry run, nothing submitted)}"

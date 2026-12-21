@@ -34,11 +34,15 @@ def add_scenario_args(p: argparse.ArgumentParser, *, for_eval: bool = False) -> 
     )
     p.add_argument(
         "--split",
-        choices=["easy", "hard", "random"],
+        choices=["easy", "hard", "random", "cv"],
         default="easy",
         help="lopo only: how functions are partitioned (easy = train on the "
-        "easy set, test on the rest; hard = inverse; random = seeded 2/3-1/3)",
+        "easy set, test on the rest; hard = inverse; random = seeded 2/3-1/3; "
+        "cv = hold out fold --fold of --n-folds, stratified by BBOB group and "
+        "seeded by --split-seed, so the folds together hold out every function once)",
     )
+    p.add_argument("--fold", type=int, default=0, help="--split cv: the held-out fold (0-based)")
+    p.add_argument("--n-folds", type=int, default=3, help="--split cv: number of folds")
     p.add_argument(
         "--functions",
         type=int,
@@ -101,6 +105,8 @@ def split_from_args(args) -> tuple[list[str], list[str]]:
         train_instances=args.instances,
         test_instances=args.test_instances,
         seed=args.split_seed,
+        fold=getattr(args, "fold", 0),
+        n_folds=getattr(args, "n_folds", 3),
     )
     # Mixtures only ever extend the training side (absent for the evaluators).
     fraction = getattr(args, "mixture_fraction", 0.0)
@@ -117,6 +123,11 @@ def split_record(args, train_ids, test_ids) -> dict:
     return {
         "scenario": args.scenario,
         "split": args.split if args.scenario == "lopo" else None,
+        **(
+            {"fold": args.fold, "n_folds": args.n_folds, "split_seed": args.split_seed}
+            if args.scenario == "lopo" and args.split == "cv"
+            else {}
+        ),
         "dims": list(args.dims),
         "train_ids": list(train_ids),
         "test_ids": list(test_ids),
