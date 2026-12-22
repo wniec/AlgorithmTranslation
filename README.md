@@ -428,10 +428,11 @@ Each sweep keeps its models in `models/sweeps/<sweep>/` and its results in
 a `_hist` tag in the same folder. A plain `hpc/submit.sh` run still goes to `models/`.
 The grid sweep trains every `CDB_VALUES` × `RANK_VALUES` cell (default 6 × 5, × 3
 seeds = 90 jobs; `DRY_RUN=1` lists them). Its runs were trained on different switch
-points, so their own evals don't compare: `MADDE_CMAES_grid_eval.sh` scores every model at
-the same `EVAL_CDBS`, and `report` writes one comparison per eval cdb
-(`results/sweeps/MADDE_CMAES_grid/evalcdb<c>/`) and `grid.md`, the gain over the prior
-as a cdb × rank table.
+points, so their own evals don't compare: `MADDE_CMAES_grid_eval.sh` runs the whole
+post-training (`hpc/post_training.sh`) once per eval cdb in `EVAL_CDBS`, every model at
+that cdb, into `results/sweeps/MADDE_CMAES_grid/evalcdb<c>/` (CSVs, figures per model,
+the runs overlaid, and a report against `GRID_REFERENCE`). `report`, run after the jobs,
+redoes those reports and writes `grid.md`, the gain over the prior as a cdb × rank table.
 
 By default (`CV_FOLDS=3`) a cell's three runs are a 3-fold cross-validation over BBOB
 functions: run `_s<k>` trains with `--split cv --fold <k-1>` (folds stratified by BBOB
