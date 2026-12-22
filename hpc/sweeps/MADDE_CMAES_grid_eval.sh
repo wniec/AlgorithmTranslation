@@ -1,28 +1,34 @@
 #!/bin/bash
-# Evaluate every finished model of the MADDE -> CMAES grid sweep
-# (hpc/sweeps/MADDE_CMAES.sh) on the same held-out problems and the same
-# switch-point distributions, so the cdb x rank cells are compared like for like:
-# one eval job per (model, eval cdb).
+# Post-training for the MADDE -> CMAES grid sweep (hpc/sweeps/MADDE_CMAES_grid.sh):
+# every finished model on the same held-out problems and the same switch-point
+# distributions, so the cdb x rank cells are compared like for like. For each eval
+# cdb in EVAL_CDBS this runs hpc/post_training.sh on the sweep (one eval job per
+# model, plus a report job), so every model also gets its figures.
 #
-#   hpc/sweeps/eval_MADDE_CMAES.sh [sbatch options...]       # submit the evals
-#   hpc/sweeps/eval_MADDE_CMAES.sh report                    # compare them (local)
-#   EVAL_CDBS="1 4 14" hpc/sweeps/eval_MADDE_CMAES.sh
+#   hpc/sweeps/MADDE_CMAES_grid_eval.sh [sbatch options...]       # submit the evals
+#   hpc/sweeps/MADDE_CMAES_grid_eval.sh report                    # grid tables (local)
+#   EVAL_CDBS="1 4 14" hpc/sweeps/MADDE_CMAES_grid_eval.sh
+#   FORCE=1 hpc/sweeps/MADDE_CMAES_grid_eval.sh                   # redo evaluated models
 #
 # Folders (sweep MADDE_CMAES_grid):
-#   models/sweeps/MADDE_CMAES_grid/             the models
-#   results/sweeps/MADDE_CMAES_grid/csv/<run>_evalcdb<c>.csv   one per (model, eval
-#                                               cdb), the input of `uv run analyze --eval`
-#   results/sweeps/MADDE_CMAES_grid/evalcdb<c>/ `report`: report.md, summary.csv, ...
-#   results/sweeps/MADDE_CMAES_grid/grid.md     `report`: gain over the prior as
-#                                               cdb x rank tables, one per eval cdb
-# Existing CSVs are skipped, so rerun it as models finish.
+#   models/sweeps/MADDE_CMAES_grid/                  the models
+#   results/sweeps/MADDE_CMAES_grid/evalcdb<c>/      everything evaluated at --switch-cdb c:
+#     csv/<run>.csv          the episodes, the input of `uv run analyze --eval`
+#     runs/<run>/            figures and tables of one model
+#     pairs/MADDE_CMAES/     all runs overlaid (training curves, episodes)
+#     report.md, *.csv       compare_variants over the cells, versus GRID_REFERENCE
+#   results/sweeps/MADDE_CMAES_grid/grid.md          `report`: gain over the prior as
+#                                                    cdb x rank tables, one per eval cdb
+# Models already evaluated with the same options are skipped, so rerun it as models
+# finish. Each eval cdb's report job runs by itself when its evals end; `report`
+# (run it after them, with the same EVAL_CDBS) redoes those reports and adds grid.md.
 #
-# `report` runs compare_variants once per eval cdb: it only compares runs scored on
-# the same episodes, and each eval cdb gives different ones. Use the same EVAL_CDBS
-# as for the evals. Every cell is tested against GRID_REFERENCE (default cdb4_rank4,
-# the pair's current setting) with a paired Wilcoxon test over BBOB functions; with
-# cross-validated runs (the sweep's default) those are all 24 functions, each scored
-# by the fold's model that never trained on it.
+# The reports run compare_variants once per eval cdb: it only compares runs scored on
+# the same episodes, and each eval cdb gives different ones. Every cell is tested
+# against GRID_REFERENCE (default cdb4_rank4, the pair's current setting) with a
+# paired Wilcoxon test over BBOB functions; with cross-validated runs (the sweep's
+# default) those are all 24 functions, each scored by the fold's model that never
+# trained on it.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -49,7 +55,7 @@ if [[ "${1:-}" == report ]]; then
   for c in ${EVAL_CDBS}; do
     csvs=() missing=()
     for m in "${models[@]}"; do
-      csv="${OUT}/csv/$(basename "${m}" .pt)_evalcdb${c}.csv"
+      csv="${OUT}/evalcdb${c}/csv/$(basename "${m}" .pt).csv"
       if [[ -f "${csv}" ]]; then csvs+=("${csv}"); else missing+=("$(basename "${m}" .pt)"); fi
     done
     if [[ ${#csvs[@]} -eq 0 ]]; then
@@ -61,7 +67,7 @@ if [[ "${1:-}" == report ]]; then
     [[ ${#missing[@]} -gt 0 ]] && missing_args=(--missing "${missing[@]}")
     "${PY}" -m algorithm_translation.analysis.compare_variants "${csvs[@]}" --out-dir "${dir}" \
       --note "MADDE->CMAES cdb x rank grid, evaluated at --switch-cdb ${c}" \
-      --reference "MADDE_CMAES_grpo_${GRID_REFERENCE}_evalcdb${c}" \
+      --reference "MADDE_CMAES_grpo_${GRID_REFERENCE}" \
       ${missing_args[@]+"${missing_args[@]}"} > /dev/null
     dirs+=("${dir}")
   done
@@ -95,7 +101,7 @@ for d in dirs:
         s = s.assign(diff_vs_ref=float("nan"), p_vs_ref_holm=float("nan"))
     m = s["variant"].str.extract(r"cdb([0-9.]+)_rank(\d+)(_hist)?")
     s = s.assign(cdb=m[0].astype(float), rank=m[1].astype(float).astype("Int64"),
-                 hist=m[2].notna(), is_ref=s["variant"].str.contains(f"_{ref_cell}_eval"))
+                 hist=m[2].notna(), is_ref=s["variant"].str.endswith(f"_{ref_cell}"))
     s = s.dropna(subset=["cdb"])
 
     def cell(r):
@@ -128,16 +134,11 @@ EOF
   exit 0
 fi
 
-n=0
-for m in "${models[@]}"; do
-  run="$(basename "${m}" .pt)"
-  for c in ${EVAL_CDBS}; do
-    csv="${OUT}/csv/${run}_evalcdb${c}.csv"
-    [[ -f "${csv}" ]] && continue
-    echo "== ${run} @ cdb ${c}"
-    SLURM_SCRIPT=hpc/eval.slurm hpc/submit.sh "$@" MADDE CMAES "${m}" "${csv}" \
-      --switch-cdb "${c}" --fe-multiplier "${FE_MULTIPLIER}" --reps "${REPS}"
-    n=$((n + 1))
-  done
+for c in ${EVAL_CDBS}; do
+  echo "== eval cdb ${c} -> ${OUT}/evalcdb${c}/"
+  SWEEP=MADDE_CMAES_grid OUT="${OUT}/evalcdb${c}" \
+    REPORT_REFERENCE="MADDE_CMAES_grpo_${GRID_REFERENCE}" \
+    hpc/post_training.sh "$@" -- --switch-cdb "${c}" \
+    --fe-multiplier "${FE_MULTIPLIER}" --reps "${REPS}"
 done
-echo "submitted ${n} eval job(s)"
+echo "when the jobs end: hpc/sweeps/MADDE_CMAES_grid_eval.sh report  (-> ${OUT}/grid.md)"

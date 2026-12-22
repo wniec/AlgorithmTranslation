@@ -3,16 +3,16 @@
 # (--switch-cdb) and the rank of CMA-ES's covariance residual (--cov-rank). Each
 # cell is a normal hpc/pairs/MADDE_CMAES.sh job array (one task per seed).
 #
-#   hpc/sweeps/MADDE_CMAES.sh [sbatch options...]
-#   DRY_RUN=1 hpc/sweeps/MADDE_CMAES.sh              # list the cells, submit nothing
-#   CDB_VALUES="1 4 8" RANK_VALUES="2 4" hpc/sweeps/MADDE_CMAES.sh --array=1-5
-#   hpc/sweeps/MADDE_CMAES.sh --use-history          # with the evaluation history
+#   hpc/sweeps/MADDE_CMAES_grid.sh [sbatch options...]
+#   DRY_RUN=1 hpc/sweeps/MADDE_CMAES_grid.sh              # list the cells, submit nothing
+#   CDB_VALUES="1 4 8" RANK_VALUES="2 4" hpc/sweeps/MADDE_CMAES_grid.sh --array=1-5
+#   hpc/sweeps/MADDE_CMAES_grid.sh --use-history          # with the evaluation history
 #
 # Cost: cells x seeds training jobs; the defaults are 6 x 5 x 3 = 90.
 #
 # --use-history trains every run with the source's evaluation history as extra
 # encoder input; its runs are tagged _hist (e.g. ..._cdb4_rank2_hist_s1), so they
-# sit next to the plain ones and eval_MADDE_CMAES.sh picks them up too.
+# sit next to the plain ones and MADDE_CMAES_grid_eval.sh picks them up too.
 #
 # Cross-validation: the CV_FOLDS (default 3) runs of a cell are the folds of a
 # k-fold cross-validation over BBOB functions (hpc/train.slurm: task s trains on
@@ -26,7 +26,7 @@
 #
 # The checkpoint evaluation in W&B uses each run's own --switch-cdb, so it does
 # not compare different cdb values on the same problems. Compare them with
-# hpc/sweeps/eval_MADDE_CMAES.sh, which evaluates every model at the same cdbs.
+# hpc/sweeps/MADDE_CMAES_grid_eval.sh, which evaluates every model at the same cdbs.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 

@@ -298,9 +298,10 @@ Set `SLURM_PARTITION_NAME`, `SLURM_ACCOUNT_NAME` and, optionally,
 `SLURM_MAIL_USER` in `.env` (see `.env.example`), then:
 
 ```bash
-hpc/pairs/MADDE_CMAES.sh                  # one pair (GRPO, seed 42)
-hpc/pairs/MADDE_CMAES.sh --array=1-3      # seeds 1-3 as a job array
-TRAINER=ppo hpc/submit_all.sh             # every pair in hpc/pairs/
+hpc/pairs/MADDE_CMAES.sh                  # one pair (GRPO), 3-fold CV: runs _s1.._s3
+CV_FOLDS=0 hpc/pairs/MADDE_CMAES.sh       # fixed easy split, one run (seed 42)
+CV_FOLDS=0 hpc/pairs/MADDE_CMAES.sh --array=1-3   # fixed split, seeds 1-3
+TRAINER=ppo hpc/sweeps/pairs.sh             # every pair in hpc/pairs/
 hpc/submit.sh SPSO BOBYQA grpo --updates 200   # any pair, with train overrides
 ```
 
@@ -308,6 +309,12 @@ hpc/submit.sh SPSO BOBYQA grpo --updates 200   # any pair, with train overrides
 runner overrides them for its pair (`PAIR_ARGS`, plus `GRPO_PAIR_ARGS` /
 `PPO_PAIR_ARGS` for trainer-only options), with the reason next to each. To add
 a pair, copy a runner in `hpc/pairs/`.
+
+The pair runners cross-validate by default, like the grid sweep: with `CV_FOLDS=3`
+(default) the job array `--array=1-3` (added when none is given) trains run `_s<k>`
+with `--split cv --fold <k-1>`, so a pair's three models together are tested on all
+24 functions, each by a model that never trained on it. `CV_FOLDS=0` restores the
+fixed `--split easy` (8 held-out functions).
 
 ## Evaluate (the headline metric)
 
@@ -414,14 +421,14 @@ Each sweep keeps its models in `models/sweeps/<sweep>/` and its results in
 
 | sweep | trained by | analyzed by |
 |---|---|---|
-| `pairs` | `hpc/submit_all.sh`, or one `hpc/pairs/<A>_<B>.sh` | `SWEEP=pairs hpc/post_training.sh` |
-| `MADDE_CMAES_grid` | `hpc/sweeps/MADDE_CMAES.sh` (`--switch-cdb` × `--cov-rank`) | `hpc/sweeps/eval_MADDE_CMAES.sh`, then `... report` |
+| `pairs` | `hpc/sweeps/pairs.sh`, or one `hpc/pairs/<A>_<B>.sh` | `hpc/sweeps/pairs_eval.sh` (= `SWEEP=pairs hpc/post_training.sh`) |
+| `MADDE_CMAES_grid` | `hpc/sweeps/MADDE_CMAES_grid.sh` (`--switch-cdb` × `--cov-rank`) | `hpc/sweeps/MADDE_CMAES_grid_eval.sh`, then `... report` |
 
 `SWEEP=list hpc/post_training.sh` lists the sweeps found. `--use-history` runs carry
 a `_hist` tag in the same folder. A plain `hpc/submit.sh` run still goes to `models/`.
 The grid sweep trains every `CDB_VALUES` × `RANK_VALUES` cell (default 6 × 5, × 3
 seeds = 90 jobs; `DRY_RUN=1` lists them). Its runs were trained on different switch
-points, so their own evals don't compare: `eval_MADDE_CMAES.sh` scores every model at
+points, so their own evals don't compare: `MADDE_CMAES_grid_eval.sh` scores every model at
 the same `EVAL_CDBS`, and `report` writes one comparison per eval cdb
 (`results/sweeps/MADDE_CMAES_grid/evalcdb<c>/`) and `grid.md`, the gain over the prior
 as a cdb × rank table.
