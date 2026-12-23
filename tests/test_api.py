@@ -5,6 +5,8 @@ catch rename/move breakage (missing modules, dropped re-exports) cheaply.
 
 import importlib
 
+import pytest
+
 
 def test_cli_modules_expose_main():
     for name in ("train", "evaluate", "analyze", "headroom"):
@@ -54,8 +56,14 @@ def test_cli_accepts_negative_scientific_values():
 
 
 def test_trainer_and_evaluator_share_the_budget_default():
-    from algorithm_translation.analysis import behaviour_analysis
     from algorithm_translation.cli import evaluate, train
 
-    for mod in (train, evaluate, behaviour_analysis):
+    for mod in (train, evaluate):
         assert mod.parse_args(["PSO", "CMAES"]).fe_multiplier == 1000
+
+
+def test_behaviour_analysis_shares_the_budget_default():
+    pytest.importorskip("plotly")  # the optional analysis group
+    from algorithm_translation.analysis import behaviour_analysis
+
+    assert behaviour_analysis.parse_args(["PSO", "CMAES"]).fe_multiplier == 1000

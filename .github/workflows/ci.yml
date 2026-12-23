@@ -29,11 +29,11 @@ jobs:
       - name: Install dependencies
         # --locked fails if uv.lock is out of date with pyproject.toml, so CI
         # installs exactly the resolved, committed dependency set (dev group
-        # included by default: ruff + pytest).
-        run: uv sync --locked
+        # included by default: ruff + pytest; analysis: plotly, for the figure tests).
+        run: uv sync --locked --group analysis
 
       - name: Lint (ruff)
         run: uv run ruff check .
 
       - name: Test (pytest)
-        run: uv run pytest -q
+        run: uv run --group analysis pytest -q
