@@ -167,9 +167,9 @@ def parse_args(argv=None):
     p.add_argument(
         "--reps",
         type=int,
-        default=1,
+        default=5,
         help="optimizer seeds each episode is re-run with (same problem and "
-        "switch point); all runs are reported and saved",
+        "switch point); all runs are reported and saved (default: 5)",
     )
     p.add_argument(
         "--save",

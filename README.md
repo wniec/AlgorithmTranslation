@@ -342,18 +342,18 @@ It scores the whole test set by default; `--max-problems N` takes a random N of 
 
 Add `--save results/<name>.csv` to keep every episode (one row per problem ×
 seed × direction) for `uv run analyze`, and `--reps K` to re-run each episode
-with K optimizer seeds.
+with K optimizer seeds (default: 5).
 
 ## Analyze (figures and tables)
 
 ```bash
 # everything in one command: evaluate, analyze, and the behaviour analysis
 uv run --group analysis eval MADDE CMAES --model models/MADDE_CMAES_grpo.pt --fe-multiplier 1000 \
-    --reps 2 --analyze results/madde_cmaes
+    --analyze results/madde_cmaes
 # training run(s): pass the --out path the trainer used
 uv run analyze models/MADDE_CMAES_grpo.pt
 # held-out episodes saved by eval
-uv run eval MADDE CMAES --model models/MADDE_CMAES_grpo.pt --reps 4 --save results/madde_cmaes.csv
+uv run eval MADDE CMAES --model models/MADDE_CMAES_grpo.pt --save results/madde_cmaes.csv
 uv run analyze --eval results/madde_cmaes.csv
 # everything at once, several runs overlaid, custom names
 uv run analyze models/a.pt models/b.pt --label rank4 --label rank8 \

@@ -6,7 +6,7 @@
 #
 #   hpc/post_training.sh                                  # every model in models/
 #   hpc/post_training.sh models/MADDE_CMAES_grpo*_s?.pt   # only these
-#   hpc/post_training.sh --time=08:00:00 -- --switch-cdb 4 --reps 4
+#   hpc/post_training.sh --time=08:00:00 -- --switch-cdb 4 --reps 10
 #   LOCAL=1 hpc/post_training.sh -- --max-problems 10     # no Slurm, one by one
 #   SWEEP=pairs hpc/post_training.sh                      # one sweep's models
 #   SWEEP=MADDE_CMAES_grid hpc/post_training.sh -- --switch-cdb 4   # figures per model
@@ -50,7 +50,7 @@ if [[ -n "${SWEEP}" ]]; then
 fi
 OUT="${OUT:-results/post_training}"
 # Must match training (hpc/train.slurm's --fe-multiplier).
-EVAL_ARGS=(--fe-multiplier 1000 --reps 2)
+EVAL_ARGS=(--fe-multiplier 1000 --reps 5)
 
 sbatch_args=() models=()
 while [[ $# -gt 0 ]]; do

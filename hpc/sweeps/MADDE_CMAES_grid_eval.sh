@@ -35,7 +35,7 @@ cd "$(dirname "$0")/../.."
 EVAL_CDBS="${EVAL_CDBS:-1 4}"
 # Must match training (hpc/train.slurm's --fe-multiplier).
 FE_MULTIPLIER="${FE_MULTIPLIER:-1000}"
-REPS="${REPS:-2}"
+REPS="${REPS:-5}"
 GRID_REFERENCE="${GRID_REFERENCE:-cdb4_rank4}"
 MODELS=models/sweeps/MADDE_CMAES_grid
 OUT=results/sweeps/MADDE_CMAES_grid
