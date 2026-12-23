@@ -1,12 +1,12 @@
-"""Train/test generalization scenarios shared by the trainers and evaluators.
+"""Train/test generalization scenarios shared by the trainer and evaluators.
 
 Every run is either
 
 * **lopo** — leave-some-problems-out: test BBOB *functions* never trained on;
 * **loio** — leave-some-instances-out: same functions, held-out *instances*.
 
-The trainers build their envs from the train IDs only, evaluate checkpoints on
-the test IDs, and store both lists in the checkpoint (``ckpt["split"]``) so the
+The trainer builds its envs from the train IDs only, evaluates checkpoints on
+the test IDs, and stores both lists in the checkpoint (``ckpt["split"]``) so the
 standalone evaluators default to exactly that held-out set and never score a
 problem the model was trained on.
 """
@@ -17,7 +17,7 @@ import argparse
 
 from algorithm_translation.suite.bbob_splits import SCENARIOS, problem_dim, scenario_split
 from algorithm_translation.suite.mixtures import add_mixtures
-from algorithm_translation.suite.rubber_ruler import add_rubber_ruler
+from algorithm_translation.suite.rubber_ruler import add_rubber_ruler, base_problem
 
 
 def add_scenario_args(p: argparse.ArgumentParser, *, for_eval: bool = False) -> None:
@@ -66,38 +66,32 @@ def add_scenario_args(p: argparse.ArgumentParser, *, for_eval: bool = False) -> 
         help="held-out instances (lopo default: = --instances, i.e. all 15; "
         "loio default: every BBOB instance not in --instances, i.e. 76-80)",
     )
-    p.add_argument("--split-seed", type=int, default=0, help="seed for --split random")
+    p.add_argument("--split-seed", type=int, default=0, help="seed for --split random / cv")
     if not for_eval:
         p.add_argument(
             "--mixture-fraction",
             type=float,
             default=0.0,
-            help="fraction of the training problems that are MA-BBOB-style "
-            "mixtures of 2-4 *training* functions (suite/mixtures.py); held-out "
-            "functions never get weight. 0.5 adds one mixture per BBOB problem",
+            help="fraction of the training AND of the held-out problems that are "
+            "MA-BBOB-style mixtures of 2-4 functions (suite/mixtures.py). Training "
+            "problems mix only training functions, held-out ones only held-out "
+            "functions. 0.5 adds one mixture per BBOB problem",
         )
         p.add_argument("--mixture-seed", type=int, default=0, help="seed for the mixtures")
         p.add_argument(
-            "--rubber-ruler-fraction",
-            type=float,
-            default=0.0,
-            help="fraction of the training problems that are rubber-ruler "
-            "copies: BBOB training problems with their objective values warped "
-            "by a random strictly-increasing map (suite/rubber_ruler.py, "
-            "arXiv:2611.20440 Eq. 9). Augments the value scale the policy sees "
-            "without changing the landscape; cheap (plain BBOB, no MA-BBOB tax). "
-            "0.5 adds one warped copy per BBOB problem",
-        )
-        p.add_argument(
-            "--rubber-ruler-seed",
-            type=int,
-            default=0,
-            help="seed for the rubber-ruler warps",
+            "--rubber-ruler",
+            action="store_true",
+            help="warp the objective values of every problem, training and held-out "
+            "(mixtures included), by its own random strictly-increasing map "
+            "(suite/rubber_ruler.py, arXiv:2611.20440 Eq. 9), so the policy cannot rely "
+            "on BBOB's value scale; the landscape and the optimum are unchanged. "
+            "Without it nothing is warped",
         )
 
 
 def split_from_args(args) -> tuple[list[str], list[str]]:
-    train_ids, test_ids = scenario_split(
+    """The plain BBOB ``(train_ids, test_ids)`` the split flags describe."""
+    return scenario_split(
         args.scenario,
         args.dims or [2, 3, 5],
         split=args.split,
@@ -105,17 +99,36 @@ def split_from_args(args) -> tuple[list[str], list[str]]:
         train_instances=args.instances,
         test_instances=args.test_instances,
         seed=args.split_seed,
-        fold=getattr(args, "fold", 0),
-        n_folds=getattr(args, "n_folds", 3),
+        fold=args.fold,
+        n_folds=args.n_folds,
     )
-    # Mixtures only ever extend the training side (absent for the evaluators).
-    fraction = getattr(args, "mixture_fraction", 0.0)
-    train_ids = add_mixtures(train_ids, fraction, getattr(args, "mixture_seed", 0))
-    # Rubber-ruler copies warp the value scale of BBOB training problems; also
-    # training-only, and applied after mixtures so they only ever wrap BBOB.
-    rr_fraction = getattr(args, "rubber_ruler_fraction", 0.0)
-    train_ids = add_rubber_ruler(train_ids, rr_fraction, getattr(args, "rubber_ruler_seed", 0))
-    return train_ids, test_ids
+
+
+# Held-out mixtures are numbered from here, so with ``loio`` (the same functions on both
+# sides) none is also a training mixture.
+_FIRST_TEST_MIXTURE = 50_000
+
+
+def augment(
+    ids: list[str], *, mixture_fraction: float, mixture_seed: int, rubber_ruler: bool, test: bool
+) -> list[str]:
+    """The training or (``test``) held-out problems as they are run: mixtures of their
+    own functions added, then all of them warped."""
+    # Both sides are augmented alike, with random draws of their own.
+    seed = [mixture_seed, 1] if test else mixture_seed
+    ids = add_mixtures(ids, mixture_fraction, seed, _FIRST_TEST_MIXTURE if test else 0)
+    return add_rubber_ruler(ids, seed=int(test)) if rubber_ruler else ids
+
+
+def problem_sets(args) -> tuple[list[str], list[str]]:
+    """The ``(train_ids, test_ids)`` a training run uses, augmented as its flags say."""
+    train_ids, test_ids = split_from_args(args)
+    options = {
+        "mixture_fraction": args.mixture_fraction,
+        "mixture_seed": args.mixture_seed,
+        "rubber_ruler": args.rubber_ruler,
+    }
+    return augment(train_ids, test=False, **options), augment(test_ids, test=True, **options)
 
 
 def split_record(args, train_ids, test_ids) -> dict:
@@ -133,18 +146,20 @@ def split_record(args, train_ids, test_ids) -> dict:
         "test_ids": list(test_ids),
         # Training switch-point distribution, so standalone evaluators can
         # replay held-out episodes from the same distribution.
-        "switch_cdb": float(getattr(args, "switch_cdb", 1.0)),
-        "mixture_fraction": float(getattr(args, "mixture_fraction", 0.0)),
-        "rubber_ruler_fraction": float(getattr(args, "rubber_ruler_fraction", 0.0)),
+        "switch_cdb": args.switch_cdb,
+        "mixture_fraction": args.mixture_fraction,
+        "mixture_seed": args.mixture_seed,
+        "rubber_ruler": args.rubber_ruler,
     }
 
 
 def exclude_train_ids(ids, ckpt_split: dict | None) -> list[str]:
-    """Drop any problem the checkpoint was trained on (warns if any dropped)."""
+    """Drop any problem the checkpoint was trained on, warped or not (warns if any
+    dropped)."""
     if not ckpt_split:
         return list(ids)
-    train = set(ckpt_split.get("train_ids", ()))
-    kept = [i for i in ids if i not in train]
+    train = {base_problem(i) for i in ckpt_split["train_ids"]}
+    kept = [i for i in ids if base_problem(i) not in train]
     if len(kept) < len(ids):
         print(
             f"[split] dropped {len(ids) - len(kept)} problem(s) the model was "
@@ -159,8 +174,9 @@ def resolve_test_ids(args, ckpt_split: dict | None) -> list[str]:
     """Held-out problems for a standalone evaluator.
 
     No ``--scenario`` and the checkpoint stores a split -> its test IDs (filtered
-    to ``--dims`` if given). Otherwise the split is rebuilt from the flags. In
-    both cases anything in the checkpoint's train set is removed.
+    to ``--dims`` if given). Otherwise the split is rebuilt from the flags and augmented
+    as the checkpoint's training problems were. In both cases anything in the
+    checkpoint's train set is removed.
     """
     if args.scenario is None and ckpt_split:
         ids = list(ckpt_split["test_ids"])
@@ -172,4 +188,12 @@ def resolve_test_ids(args, ckpt_split: dict | None) -> list[str]:
             args.scenario = "lopo"
             print("[split] checkpoint has no stored split; defaulting to lopo/easy")
         _, ids = split_from_args(args)
+        if ckpt_split:
+            ids = augment(
+                ids,
+                test=True,
+                mixture_fraction=ckpt_split.get("mixture_fraction", 0.0),
+                mixture_seed=ckpt_split.get("mixture_seed", 0),
+                rubber_ruler=ckpt_split.get("rubber_ruler", False),
+            )
     return exclude_train_ids(ids, ckpt_split)

@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 
-from algorithm_translation.models import NormContext, TranslatorPair
+from algorithm_translation.models import NormContext, Translator
 from algorithm_translation.models.prior import bobyqa_specific, computed_specific, prior_native
 from algorithm_translation.optimizers.portfolio import PORTFOLIO
 from algorithm_translation.state import from_canonical, get_spec, to_canonical
@@ -117,7 +117,7 @@ def test_canonical_roundtrip():
     native = augment_native(opt, 5)
     st = to_canonical("LBFGS", native)
     st2 = to_canonical("LBFGS", {**native, **from_canonical(st)})
-    for name in get_spec("LBFGS").field_names:
+    for name in st.specific:
         assert torch.allclose(st.specific[name], st2.specific[name], atol=1e-5)
 
 
@@ -164,24 +164,15 @@ def test_prior_native_warm_starts_lbfgs():
     assert np.isfinite(b.optimize()["best_so_far_y"])
 
 
-@pytest.mark.parametrize("pair", [("PSO", "LBFGS"), ("LBFGS", "CMAES"), ("BOBYQA", "LBFGS")])
-def test_translates_both_directions(pair):
-    a, b = pair
-    sources = {
-        "PSO": lambda: _run("PSO", target_fe=200, n_individuals=11)[1],
-        "LBFGS": lambda: _run("LBFGS", target_fe=200, n_individuals=11)[1],
-        "BOBYQA": lambda: _run("BOBYQA", target_fe=200, n_individuals=11)[1],
-    }
-    translator = TranslatorPair(a, b).eval()
-    for src, tgt in ((a, b), (b, a)):
-        if src == "CMAES":
-            continue
-        s = collate([to_canonical(src, augment_native(sources[src](), 5))])
-        ctx = NormContext.from_shared(s.positions, s.values)
-        with torch.no_grad():
-            out = translator.translate(s, tgt, ctx)
-        assert sorted(out.specific) == sorted(get_spec(tgt).field_names)
-        assert all(torch.isfinite(v).all() for v in out.specific.values())
+@pytest.mark.parametrize("source,target", [("PSO", "LBFGS"), ("LBFGS", "PSO"), ("BOBYQA", "LBFGS")])
+def test_translates_to_and_from(source, target):
+    opt = _run(source, target_fe=200, n_individuals=11)[1]
+    s = collate([to_canonical(source, augment_native(opt, 5))])
+    ctx = NormContext.from_shared(s.positions, s.values)
+    with torch.no_grad():
+        out = Translator(source, target).eval().translate(s, ctx)
+    assert sorted(out.specific) == sorted(f.name for f in get_spec(target).specific)
+    assert all(torch.isfinite(v).all() for v in out.specific.values())
 
 
 def test_infinite_fitness_does_not_break_hessian():

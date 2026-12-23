@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import torch
 
-from algorithm_translation.models import NormContext, TranslatorPair
+from algorithm_translation.models import NormContext, Translator
 from algorithm_translation.models.prior import computed_specific, prior_native
 from algorithm_translation.optimizers.EDA.amalgam import estimate_amalgam
 from algorithm_translation.optimizers.EDA.umda import estimate_umda
@@ -180,11 +180,11 @@ def _source_state(algo, B=2, N=12, D=4):
     "source,target", [("PSO", "UMDA"), ("UMDA", "AMALGAM"), ("AMALGAM", "PSO")]
 )
 def test_translation_produces_valid_state(source, target):
-    pair = TranslatorPair(source, target).eval()
+    pair = Translator(source, target).eval()
     s = _source_state(source)
     ctx = NormContext.from_shared(s.positions, s.values)
     with torch.no_grad():
-        out = pair.translate(s, target, ctx)
+        out = pair.translate(s, ctx)
     if target == "UMDA":
         assert (out.specific["std"] > 0).all()
     if target == "AMALGAM":
@@ -196,10 +196,10 @@ def test_translation_produces_valid_state(source, target):
 
 @pytest.mark.parametrize("target", EDAS)
 def test_zero_action_reproduces_prior(target):
-    pair = TranslatorPair("PSO", target).eval()
+    pair = Translator("PSO", target).eval()
     s = _source_state("PSO")
     ctx = NormContext.from_shared(s.positions, s.values)
-    dec = pair.decoders[target]
+    dec = pair.decoder
     zero = torch.zeros(s.positions.shape[0], dec.action_dim(s.d, s.n))
     built = dec.build_state(zero, ctx, s)
     prior = computed_specific(target, s, ctx)
@@ -209,10 +209,10 @@ def test_zero_action_reproduces_prior(target):
 
 def test_umda_log_std_residual_can_narrow_one_coordinate():
     """Unlike an additive F F^T term, UMDA's per-coordinate residual is signed."""
-    pair = TranslatorPair("PSO", "UMDA").eval()
+    pair = Translator("PSO", "UMDA").eval()
     s = _source_state("PSO")
     ctx = NormContext.from_shared(s.positions, s.values)
-    dec = pair.decoders["UMDA"]
+    dec = pair.decoder
     B, D = s.positions.shape[0], s.d
     coords = torch.zeros(B, dec.action_dim(D, s.n))
     coords[:, 1] = -1.0  # shift block is (D, 2) row-major: coordinate 0, log-std column
@@ -229,11 +229,10 @@ def test_env_episode_with_an_eda(pair):
         build_problem_ids({1, 2}, dims=[2], instances=[1]),
         IOHSuite(),
         fe_multiplier=200,
-        n_individuals=12,
+        n_source=12,
+        n_target=12,
         seed=0,
     )
-    obs, _ = env.reset()
-    n = obs["native"]
-    lossy = {"x": n["x"], "y": n["y"], "best_x": n["best_x"], "best_y": n["best_y"]}
-    _, reward, *_ = env.step(lossy)
-    assert np.isfinite(reward)
+    native = env.reset()["native"]
+    population = {k: native[k] for k in ("x", "y", "best_x", "best_y")}
+    assert np.isfinite(env.evaluate_action(population).reward)

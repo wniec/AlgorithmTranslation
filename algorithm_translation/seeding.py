@@ -1,9 +1,9 @@
 """Seed derivation.
 
 Every random stream in training and evaluation is seeded from a user seed plus
-a few integers saying *which* stream it is (episode index, worker id, repeat,
-...). ``derive_seed`` mixes them through ``numpy.random.SeedSequence`` so
-different tuples give unrelated seeds, instead of hand-rolled arithmetic like
+a few integers saying *which* stream it is (episode index, repeat, ...).
+``derive_seed`` mixes them through ``numpy.random.SeedSequence`` so different tuples
+give unrelated seeds, instead of hand-rolled arithmetic like
 ``seed * 1_000_003 + idx`` whose streams can collide.
 """
 
@@ -17,16 +17,13 @@ import numpy as np
 class Stream(IntEnum):
     """Tags that keep independent random streams apart."""
 
-    EPISODE = 1  # switch direction, switch point and probe of one episode
+    EPISODE = 1  # switch point and probe of one episode
     WARMUP = 2  # source optimizer run up to the switch
     SEGMENT = 3  # post-switch runs (translated + counterfactual baselines)
     PROBLEM_ORDER = 4  # an env's permutation of its problems for one pass
     ENV = 5  # one training env's base seed
-    WORKER = 6  # a rollout worker's env seeds
-    WORKER_EPISODES = 7  # a rollout worker's env-selection RNG
     MINIBATCH = 8  # minibatch shuffling in one update
-    STANDALONE = 9  # eval-switch: single-algorithm baseline runs
-    SCHEDULE = 10  # eval-switch: random algorithm schedule + switch points
+    ACTION = 11  # one training episode's sampled actions
 
 
 def derive_seed(*parts: int) -> int:

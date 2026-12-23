@@ -1,4 +1,4 @@
-"""PSO.set_data must reindex per-particle warm-start fields (v, p_x, p_y, n_x)
+"""PSO.set_data must reindex per-particle warm-start fields (v, p_x, p_y)
 consistently with the fitness-sort permutation applied to x/y — otherwise a
 particle's velocity/personal-best gets silently attached to the wrong
 individual after every warm start."""
@@ -43,23 +43,21 @@ def test_set_data_reindexes_per_particle_fields_with_x_y():
     v = rng.normal(size=(n, d))
     p_x = rng.normal(size=(n, d))
     p_y = rng.normal(size=n)
-    n_x = rng.normal(size=(n, d))
 
-    opt.set_data(x=x, y=y, v=v, p_x=p_x, p_y=p_y, n_x=n_x)
+    opt.set_data(x=x, y=y, v=v, p_x=p_x, p_y=p_y)
     ws = opt.get_data()
 
     expected_idx = np.argsort(y)
     assert np.allclose(ws["x"], x[expected_idx])
     assert np.allclose(ws["y"], y[expected_idx])
-    # v/p_x/p_y/n_x must follow the SAME permutation as x/y, not be used as-is.
+    # v/p_x/p_y must follow the SAME permutation as x/y, not be used as-is.
     assert np.allclose(ws["v"], v[expected_idx])
     assert np.allclose(ws["p_x"], p_x[expected_idx])
     assert np.allclose(ws["p_y"], p_y[expected_idx])
-    assert np.allclose(ws["n_x"], n_x[expected_idx])
 
 
 def test_set_data_without_velocity_defaults_to_zero_not_random():
-    """A population hand-off that omits velocities (the lossy default / a non-PSO
+    """A population hand-off that omits velocities (a non-PSO
     source) must start the swarm at rest. Random dispersal velocity would fling
     an inherited converged swarm off its best point and make the ``* -> PSO``
     relative-reward baseline pathologically weak (never negative). A genuine cold
@@ -81,9 +79,8 @@ def test_set_data_truncates_larger_population_consistently():
     y = rng.normal(size=n_source)
     v = rng.normal(size=(n_source, d))
     p_x = rng.normal(size=(n_source, d))
-    n_x = rng.normal(size=(n_source, d))
 
-    opt.set_data(x=x, y=y, v=v, p_x=p_x, n_x=n_x)
+    opt.set_data(x=x, y=y, v=v, p_x=p_x)
     ws = opt.get_data()
 
     expected_idx = np.argsort(y)[:n_target]
@@ -91,4 +88,3 @@ def test_set_data_truncates_larger_population_consistently():
     assert np.allclose(ws["x"], x[expected_idx])
     assert np.allclose(ws["v"], v[expected_idx])
     assert np.allclose(ws["p_x"], p_x[expected_idx])
-    assert np.allclose(ws["n_x"], n_x[expected_idx])

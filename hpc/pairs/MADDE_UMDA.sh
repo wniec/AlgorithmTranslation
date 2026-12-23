@@ -11,7 +11,5 @@ ALGO1=MADDE ALGO2=UMDA
 # Same settings as MADDE_AMALGAM.sh (the core config), so that only the target
 # differs; change both together.
 PAIR_ARGS=()
-GRPO_PAIR_ARGS=()
-PPO_PAIR_ARGS=()
 
 source "$(dirname "$0")/../pair_runner.sh"

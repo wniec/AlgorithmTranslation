@@ -33,32 +33,6 @@ def build_problem_ids(
     ]
 
 
-def get_train_test_split(mode: str, dims: list[int]) -> tuple[list[str], list[str]]:
-    """Return (train_ids, test_ids) for the given split mode and dimensions.
-
-    Modes:
-      easy   - train on easy BBOB functions, test on hard ones
-      hard   - inverse of easy
-      random - random 2/3 / 1/3 split on all problem IDs
-    """
-    if mode == "easy":
-        return (
-            build_problem_ids(EASY_TRAIN_FUNCTIONS, dims),
-            build_problem_ids(ALL_FUNCTIONS - EASY_TRAIN_FUNCTIONS, dims),
-        )
-    if mode == "hard":
-        return (
-            build_problem_ids(ALL_FUNCTIONS - EASY_TRAIN_FUNCTIONS, dims),
-            build_problem_ids(EASY_TRAIN_FUNCTIONS, dims),
-        )
-    # random 2/3 - 1/3 split
-    all_ids = build_problem_ids(ALL_FUNCTIONS, dims)
-    rng = np.random.default_rng()
-    rng.shuffle(all_ids)
-    split = 2 * len(all_ids) // 3
-    return all_ids[:split], all_ids[split:]
-
-
 # --------------------------------------------------------------------------- #
 # Generalization scenarios                                                    #
 # --------------------------------------------------------------------------- #

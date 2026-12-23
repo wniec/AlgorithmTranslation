@@ -3,7 +3,7 @@
 import numpy as np
 import torch
 
-from algorithm_translation.models import NormContext, TranslatorPair
+from algorithm_translation.models import NormContext, Translator
 from algorithm_translation.optimizers.DE import ARATE
 from algorithm_translation.optimizers.portfolio import PORTFOLIO
 from algorithm_translation.state import from_canonical, get_spec, to_canonical
@@ -153,34 +153,54 @@ def _rand_state(algo, B=2, N=10, D=4):
 
 
 def test_translate_to_madde_produces_archive():
-    pair = TranslatorPair("CMAES", "MADDE").eval()
+    pair = Translator("CMAES", "MADDE").eval()
     s = _rand_state("CMAES", N=10, D=4)
     ctx = NormContext.from_shared(s.positions, s.values)
     with torch.no_grad():
-        out = pair.translate(s, "MADDE", ctx)
+        out = pair.translate(s, ctx)
     assert list(out.specific) == ["archive"]
     assert out.specific["archive"].shape == (2, round(ARATE * 10), 4)
     assert torch.isfinite(out.specific["archive"]).all()
 
 
+def test_madde_action_moves_and_stretches_the_archive():
+    s = _rand_state("PSO", N=8, D=3)
+    ctx = NormContext.from_shared(s.positions, s.values)
+    dec = Translator("PSO", "MADDE").decoder
+    assert dec.action_dim(3, 8) == dec.action_dim(3, 50) == 2 * 3  # any population size
+    prior = dec.build_state(torch.zeros(2, 6), ctx, s)["archive"]
+    slots = torch.arange(round(ARATE * 8)) % 8
+    assert torch.equal(prior, s.positions[:, slots])
+    action = torch.zeros(2, 3, 2)
+    action[:, 0, 0] = 1.0  # move coordinate 0
+    action[:, 1, 1] = 1.0  # stretch coordinate 1
+    out = dec.build_state(action.reshape(2, 6), ctx, s)["archive"]
+    moved = out[..., 0] - prior[..., 0]
+    assert torch.allclose(moved, moved[:, :1].expand_as(moved)) and (moved > 0).all()
+    c = ctx.center[:, None]
+    ratio = (out - c)[..., 1] / (prior - c)[..., 1]
+    assert torch.allclose(ratio, torch.full_like(ratio, 0.5).exp(), rtol=1e-3)
+    assert torch.equal(out[..., 2], prior[..., 2])  # the others stay
+
+
 def test_madde_archive_decode_is_deterministic():
     """Same state -> same archive (deterministic seeding)."""
-    pair = TranslatorPair("PSO", "MADDE").eval()
+    pair = Translator("PSO", "MADDE").eval()
     s = _rand_state("PSO", N=8, D=3)
     ctx = NormContext.from_shared(s.positions, s.values)
     with torch.no_grad():
-        a = pair.translate(s, "MADDE", ctx).specific["archive"]
-        b = pair.translate(s, "MADDE", ctx).specific["archive"]
+        a = pair.translate(s, ctx).specific["archive"]
+        b = pair.translate(s, ctx).specific["archive"]
     assert torch.equal(a, b)
 
 
-def test_madde_translates_both_directions():
+def test_madde_as_source_and_target():
     for a, b in (("PSO", "MADDE"), ("MADDE", "CMAES")):
-        pair = TranslatorPair(a, b).eval()
+        pair = Translator(a, b).eval()
         s = _rand_state(a)
         ctx = NormContext.from_shared(s.positions, s.values)
         with torch.no_grad():
-            out = pair.translate(s, b, ctx)
+            out = pair.translate(s, ctx)
         assert out.algo == b
         assert sorted(out.specific) == sorted(f.name for f in get_spec(b).specific)
         assert all(torch.isfinite(v).all() for v in out.specific.values())
@@ -208,31 +228,19 @@ def test_madde_has_a_state_before_its_first_generation():
     from algorithm_translation.state.canonical import collate
 
     b = collate([s])
-    pair = TranslatorPair("MADDE", "CMAES").eval()
+    pair = Translator("MADDE", "CMAES").eval()
     with torch.no_grad():
-        out = pair.translate(b, "CMAES", NormContext.from_shared(b.positions, b.values))
+        out = pair.translate(b, NormContext.from_shared(b.positions, b.values))
     assert all(torch.isfinite(v).all() for v in out.specific.values())
 
 
 def test_evaluate_scores_early_madde_switches():
-    from algorithm_translation.evaluation.heldout import evaluate_problem
-    from algorithm_translation.suite import build_problem_ids
+    from algorithm_translation.evaluation.heldout import play_episode
 
-    pair = TranslatorPair("MADDE", "CMAES").eval()
-    pid = build_problem_ids({1}, dims=[10], instances=[1])[0]  # first generation: 400 FEs
-    rows = [
-        evaluate_problem(
-            pair,
-            "MADDE",
-            "CMAES",
-            pid,
-            IOHSuite(),
-            fe_multiplier=100,
-            n_individuals=None,
-            seed=0,
-            problem_idx=i,
-            switch_cdb=14,
+    translator = Translator("MADDE", "CMAES").eval()
+    for i in range(3):  # first generation: 400 FEs
+        options = {"n_source": None, "n_target": None, "switch_cdb": 14, "fe_multiplier": 100}
+        episode = play_episode(
+            translator, "bbob_f001_i01_d10", IOHSuite(), seed=0, problem_idx=i, **options
         )
-        for i in range(3)
-    ]
-    assert all(r is not None for r in rows)
+        assert episode is not None

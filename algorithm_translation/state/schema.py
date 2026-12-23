@@ -13,9 +13,10 @@ Every optimizer's warm-start dict (``get_data()`` + a few attributes such as
 
 A ``StateSpec`` declares the specific fields of one optimizer: their canonical
 name, tensor *structure* (how they scale with population size ``N`` and problem
-dimension ``D``), a positivity constraint where relevant, and the native
-warm-start key they map to. Adding a new optimizer to the translation study is
-just adding one ``StateSpec`` (plus a decoder head; see algorithm_translation/models/heads.py).
+dimension ``D``), and the native warm-start key they map to. Adding a
+new optimizer to the translation study is just adding one ``StateSpec``, plus a
+computed prior (``models/prior``) when it has fields other than per-particle ones and
+point sets.
 """
 
 from __future__ import annotations
@@ -37,13 +38,6 @@ class Struct(Enum):
     #                          group (capacity = round(ARATE * N)).
 
 
-class Constraint(Enum):
-    FREE = "free"
-    # Documents that the field must stay positive. SCALAR fields are decoded in
-    # log-space (NormContext.denormalize applies exp), which guarantees it.
-    POSITIVE = "positive"
-
-
 class Role(Enum):
     """What a specific field means, independently of the optimizer it belongs to.
 
@@ -63,7 +57,6 @@ class Field:
     name: str  # canonical field name
     struct: Struct
     native_key: str  # key in the optimizer's warm-start / attribute dict
-    constraint: Constraint = Constraint.FREE
     role: Role | None = None
 
 
@@ -71,16 +64,6 @@ class Field:
 class StateSpec:
     algo: str  # optimizer registry name (matches algorithm_translation.optimizers.PORTFOLIO)
     specific: tuple[Field, ...]
-
-    def field(self, name: str) -> Field:
-        for f in self.specific:
-            if f.name == name:
-                return f
-        raise KeyError(f"{self.algo} has no specific field {name!r}")
-
-    @property
-    def field_names(self) -> list[str]:
-        return [f.name for f in self.specific]
 
     def with_role(self, role: Role) -> Field | None:
         """The specific field declared with ``role``, or None."""
@@ -90,15 +73,6 @@ class StateSpec:
         return None
 
 
-# Shared fields are identical across all optimizers and carried verbatim.
-SHARED_FIELDS: tuple[Field, ...] = (
-    Field("positions", Struct.PER_PARTICLE_PER_DIM, "x"),
-    Field("values", Struct.PER_PARTICLE, "y"),
-    Field("best_x", Struct.PER_DIM, "best_x"),
-    Field("best_y", Struct.SCALAR, "best_y"),
-)
-
-
 # --------------------------------------------------------------------------- #
 # Per-optimizer specifications                                                 #
 # --------------------------------------------------------------------------- #
@@ -106,9 +80,8 @@ SHARED_FIELDS: tuple[Field, ...] = (
 # Only the *geometric* PSO machinery is translated: the velocities (the
 # momentum term, PSO's analogue of CMA-ES's search distribution) and the
 # personal-best positions (the swarm's memory). The personal-best *values*
-# (p_y) and neighbour-best positions (n_x) are objective-valued / derivable, so
-# set_data fills them from defaults rather than the translator decoding raw
-# fitness values.
+# (p_y) are objective-valued, so set_data fills them from defaults rather than
+# the translator decoding raw fitness values.
 PSO_SPEC = StateSpec(
     algo="PSO",
     specific=(
@@ -158,7 +131,7 @@ BOBYQA_SPEC = StateSpec(
     specific=(
         Field("grad", Struct.PER_DIM, "grad"),
         Field("hessian", Struct.MATRIX, "hessian"),
-        Field("radius", Struct.SCALAR, "radius", Constraint.POSITIVE),
+        Field("radius", Struct.SCALAR, "radius"),
     ),
 )
 
@@ -174,7 +147,7 @@ UMDA_SPEC = StateSpec(
     algo="UMDA",
     specific=(
         Field("mean", Struct.PER_DIM, "mean", role=Role.MEAN),
-        Field("std", Struct.PER_DIM, "std", Constraint.POSITIVE, role=Role.STD),
+        Field("std", Struct.PER_DIM, "std", role=Role.STD),
     ),
 )
 
@@ -184,7 +157,7 @@ AMALGAM_SPEC = StateSpec(
         Field("mean", Struct.PER_DIM, "mean", role=Role.MEAN),
         Field("cov", Struct.MATRIX, "cov", role=Role.COVARIANCE),
         Field("ams_shift", Struct.PER_DIM, "ams_shift"),
-        Field("c_mult", Struct.SCALAR, "c_mult", Constraint.POSITIVE, role=Role.COV_SCALE),
+        Field("c_mult", Struct.SCALAR, "c_mult", role=Role.COV_SCALE),
     ),
 )
 
@@ -198,7 +171,7 @@ LBFGS_SPEC = StateSpec(
     specific=(
         Field("grad", Struct.PER_DIM, "grad"),
         Field("hessian", Struct.MATRIX, "hessian"),
-        Field("radius", Struct.SCALAR, "radius", Constraint.POSITIVE),
+        Field("radius", Struct.SCALAR, "radius"),
     ),
 )
 
@@ -206,8 +179,6 @@ LBFGS_SPEC = StateSpec(
 _SPECS: dict[str, StateSpec] = {
     "PSO": PSO_SPEC,
     "SPSO": PSO_SPEC,
-    "SPSOL": PSO_SPEC,
-    "CPSO": PSO_SPEC,
     "CMAES": CMAES_SPEC,
     "MADDE": MADDE_SPEC,
     "BOBYQA": BOBYQA_SPEC,

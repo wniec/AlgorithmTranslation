@@ -7,10 +7,9 @@ dependencies = [
     "ioh>=0.3.0",
     "pypop7>=0.0.82,<0.0.83",
     "numpy>=1.20.0,<2.0",
+    "scipy>=1.10",
     "torch>=2.0.0",
     "tqdm>=4.67.1,<5",
-    "rich>=15.0.0",
-    "gymnasium>=0.29",
     "wandb>=0.27.2",
     "python-dotenv>=1.2.2",
     "pandas>=2.0.3",
@@ -20,7 +19,6 @@ dependencies = [
 [project.scripts]
 train = "algorithm_translation.cli.train:main"
 eval = "algorithm_translation.cli.evaluate:main"
-eval-switch = "algorithm_translation.cli.evaluate_switcher:main"
 analyze = "algorithm_translation.cli.analyze:main"
 
 [tool.ruff]

@@ -1,34 +1,24 @@
-"""Bidirectional translator between two optimizers.
+"""Translator from one optimizer's state to another's.
 
-Holds an encoder and a decoder head per algorithm. Translating A->B means
-``Encoder_A`` then ``Head_B``; the produced B-state *reuses A's shared
-population* (positions / values / best), since those are the fixed
-"circumstances" of the switch — only the algorithm-specific fields are decoded.
+An encoder for the source and a decoder head for the target. The produced target
+state *reuses the source's population* (positions / values / best), since those
+are the fixed "circumstances" of the switch: only the target's specific fields
+are decoded.
 """
 
 from __future__ import annotations
 
-from torch import nn
+import numpy as np
+from torch import Tensor, nn
 
 from algorithm_translation.models.encoder import Latent, StateEncoder
 from algorithm_translation.models.heads import StateDecoder
 from algorithm_translation.models.norm import NormContext
-from algorithm_translation.state.canonical import CanonicalState
+from algorithm_translation.models.prior import target_population
+from algorithm_translation.state.canonical import CanonicalState, resample_population
 
 
-def _with_specific(src: CanonicalState, algo: str, specific: dict) -> CanonicalState:
-    """A new state: src's shared fields + freshly decoded specific fields."""
-    return CanonicalState(
-        algo=algo,
-        positions=src.positions,
-        values=src.values,
-        best_x=src.best_x,
-        best_y=src.best_y,
-        specific=specific,
-    )
-
-
-class TranslatorPair(nn.Module):
+class Translator(nn.Module):
     def __init__(
         self,
         algo_a: str,
@@ -41,46 +31,55 @@ class TranslatorPair(nn.Module):
         cov_residual: str = "widen",
         cov_only: bool = False,
     ):
+        """Translates ``algo_a`` (the source) into ``algo_b`` (the target)."""
         super().__init__()
         self.algo_a = algo_a
         self.algo_b = algo_b
         self.use_history = use_history
         self.cov_residual = cov_residual
         self.cov_only = cov_only
-        self.encoders = nn.ModuleDict(
-            {
-                a: StateEncoder(a, hidden, n_layers, n_heads, use_history=use_history)
-                for a in (algo_a, algo_b)
-            }
-        )
-        self.decoders = nn.ModuleDict(
-            {a: StateDecoder(a, hidden, cov_rank, cov_residual, cov_only) for a in (algo_a, algo_b)}
-        )
-
-    def zero_mean_init(self):
-        """Make every decoder's mean action exactly 0 (``StateDecoder.zero_mean_init``)."""
-        for dec in self.decoders.values():
-            dec.zero_mean_init()
-
-    # -- primitives ------------------------------------------------------- #
+        self.encoder = StateEncoder(algo_a, hidden, n_layers, n_heads, use_history=use_history)
+        self.decoder = StateDecoder(algo_b, hidden, cov_rank, cov_residual, cov_only)
 
     def encode(self, state: CanonicalState, ctx: NormContext) -> Latent:
-        return self.encoders[state.algo](state, ctx)
+        if state.algo != self.algo_a:
+            raise ValueError(f"translates {self.algo_a} states, got a {state.algo} state")
+        return self.encoder(state, ctx)
 
-    def decode(
-        self, z: Latent, target_algo: str, shared: CanonicalState, ctx: NormContext
+    def build(self, coords: Tensor, state: CanonicalState, ctx: NormContext) -> CanonicalState:
+        """The target state for action ``coords``, on ``state``'s population."""
+        return CanonicalState(
+            algo=self.algo_b,
+            positions=state.positions,
+            values=state.values,
+            best_x=state.best_x,
+            best_y=state.best_y,
+            specific=self.decoder.build_state(coords, ctx, state),
+        )
+
+    def translate(self, state: CanonicalState, ctx: NormContext) -> CanonicalState:
+        coords = self.decoder.action_mean(self.encode(state, ctx), state.positions, ctx)
+        return self.build(coords, state, ctx)
+
+    def hand_off(
+        self,
+        coords: Tensor,
+        batch: CanonicalState,
+        ctx: NormContext,
+        n_target: int | None,
+        rng: np.random.Generator,
+        pool=None,
     ) -> CanonicalState:
-        specific = self.decoders[target_algo](z, shared, ctx)
-        return _with_specific(shared, target_algo, specific)
+        """The un-batched state handed to the target for one action ``coords``
+        (1, A), decoded from the single-sample ``batch``, with a population of
+        ``n_target`` points (None: the source's).
 
-    def translate(
-        self, state: CanonicalState, target_algo: str, ctx: NormContext
-    ) -> CanonicalState:
-        z = self.encode(state, ctx)
-        return self.decode(z, target_algo, state, ctx)
-
-    def reconstruct(self, state: CanonicalState, ctx: NormContext) -> CanonicalState:
-        return self.translate(state, state.algo, ctx)
-
-    def other(self, algo: str) -> str:
-        return self.algo_b if algo == self.algo_a else self.algo_a
+        A target whose prior is fitted on its own population (BOBYQA) is decoded on
+        the resized one, every other target on the source's and resized after. A
+        larger population is filled from the source's hand-off ``pool``
+        (``native_pool``)."""
+        batch = target_population(self.algo_b, batch, n_target, rng, pool)
+        out = self.build(coords, batch, ctx).index(0)
+        if n_target is not None and n_target != out.n:
+            out = resample_population(out, n_target, rng, pool)
+        return out

@@ -6,10 +6,12 @@ segments, one global value for scalar segments. These tests pin the three
 properties that matter — backward-compatible init, genuine per-dimension
 adaptivity, and coordinate-permutation equivariance."""
 
+import math
+
 import torch
 
 from algorithm_translation.models.norm import NormContext
-from algorithm_translation.rl.policy import ActorCritic
+from algorithm_translation.rl.policy import TranslationPolicy
 from algorithm_translation.state.canonical import CanonicalState
 
 
@@ -46,41 +48,38 @@ def _ctx(s):
 def test_std_shape_and_finite_all_targets():
     """Runs for every segment kind: ppd (PSO), prior residuals pd+cov_L+scalar
     (BOBYQA, CMAES), set (MADDE)."""
-    for a, b in (("PSO", "BOBYQA"), ("CMAES", "BOBYQA"), ("PSO", "CMAES"), ("PSO", "MADDE")):
-        ac = ActorCritic(a, b, hidden=32, n_layers=1).eval()
-        for target in (a, b):
-            s = _state(a)
-            z = ac.translator.encode(s, _ctx(s))
-            std = ac.action_std(target, z, s.n)
-            dec = ac.translator.decoders[target]
-            assert std.shape == (1, dec.action_dim(s.d, s.n))
-            assert torch.isfinite(std).all()
-            assert (std > 0).all()
+    for a, b in (("PSO", "BOBYQA"), ("CMAES", "PSO"), ("PSO", "CMAES"), ("PSO", "MADDE")):
+        policy = TranslationPolicy(a, b, hidden=32, n_layers=1).eval()
+        s = _state(a)
+        std = policy.action_std(policy.translator.encode(s, _ctx(s)), s.n)
+        assert std.shape == (1, policy.translator.decoder.action_dim(s.d, s.n))
+        assert torch.isfinite(std).all()
+        assert (std > 0).all()
 
 
 def test_std_matches_base_at_init():
     """Zero-init std heads => std is state-independent and equals exp(base) per
     segment, i.e. identical to the pre-adaptive per-segment behaviour."""
-    ac = ActorCritic("PSO", "BOBYQA", hidden=32, n_layers=1).eval()
+    policy = TranslationPolicy("PSO", "BOBYQA", hidden=32, n_layers=1).eval()
     s = _state("PSO")
-    z = ac.translator.encode(s, _ctx(s))
-    dec = ac.translator.decoders["BOBYQA"]
-    std = ac.action_std("BOBYQA", z, s.n)
-    sizes = torch.tensor(dec.segment_sizes(s.d, s.n))
-    expected = ac.log_std["BOBYQA"].repeat_interleave(sizes).exp().unsqueeze(0)
+    z = policy.translator.encode(s, _ctx(s))
+    dec = policy.translator.decoder
+    std = policy.action_std(z, s.n)
+    sizes = torch.tensor([math.prod(shape) for _, shape in dec.layout(s.d, s.n)])
+    expected = policy.log_std.repeat_interleave(sizes).exp().unsqueeze(0)
     assert torch.allclose(std, expected, atol=1e-6)
 
 
 def test_std_becomes_per_dimension_after_head_learns():
     """Once the token head is non-trivial, a D-indexed segment's std varies
     across dimensions (not one flat value per segment)."""
-    ac = ActorCritic("PSO", "BOBYQA", hidden=32, n_layers=1).eval()
+    policy = TranslationPolicy("PSO", "BOBYQA", hidden=32, n_layers=1).eval()
     with torch.no_grad():
-        ac.std_token_head["BOBYQA"].weight.normal_(0, 0.5)
-        ac.std_token_head["BOBYQA"].bias.normal_(0, 0.5)
+        policy.std_token_head.weight.normal_(0, 0.5)
+        policy.std_token_head.bias.normal_(0, 0.5)
     s = _state("PSO")
-    z = ac.translator.encode(s, _ctx(s))
-    std = ac.action_std("BOBYQA", z, s.n)
+    z = policy.translator.encode(s, _ctx(s))
+    std = policy.action_std(z, s.n)
     grad_seg = std[0, : s.d]  # first segment is grad, one coord per dimension
     assert grad_seg.std() > 1e-4  # genuinely varies across dimensions
 
@@ -88,10 +87,10 @@ def test_std_becomes_per_dimension_after_head_learns():
 def test_std_is_coordinate_permutation_equivariant():
     """Permuting the coordinate axes of the source state permutes the per-
     dimension std identically — the policy stays coordinate-equivariant."""
-    ac = ActorCritic("PSO", "BOBYQA", hidden=32, n_layers=1).eval()
+    policy = TranslationPolicy("PSO", "BOBYQA", hidden=32, n_layers=1).eval()
     with torch.no_grad():  # give the residual head real, non-zero structure
-        ac.std_token_head["BOBYQA"].weight.normal_(0, 0.7)
-        ac.std_token_head["BOBYQA"].bias.normal_(0, 0.3)
+        policy.std_token_head.weight.normal_(0, 0.7)
+        policy.std_token_head.bias.normal_(0, 0.3)
 
     s = _state("PSO", D=5, seed=1)
     perm = torch.randperm(s.d)
@@ -104,15 +103,15 @@ def test_std_is_coordinate_permutation_equivariant():
         {k: v[..., perm] for k, v in s.specific.items()},
     )
     with torch.no_grad():
-        std = ac.action_std("BOBYQA", ac.translator.encode(s, _ctx(s)), s.n)
-        std_perm = ac.action_std("BOBYQA", ac.translator.encode(s_perm, _ctx(s_perm)), s.n)
+        std = policy.action_std(policy.translator.encode(s, _ctx(s)), s.n)
+        std_perm = policy.action_std(policy.translator.encode(s_perm, _ctx(s_perm)), s.n)
 
     D = s.d
     # grad segment: one std per dimension -> should permute with the coords.
     assert torch.allclose(std[0, :D][perm], std_perm[0, :D], atol=1e-4)
     # cov_L segment (the Hessian factor, D x rank): its rows permute too.
-    dec = ac.translator.decoders["BOBYQA"]
-    sizes = dec.segment_sizes(D, s.n)
+    dec = policy.translator.decoder
+    sizes = [math.prod(shape) for _, shape in dec.layout(D, s.n)]
     off = sum(sizes[: dec.segment_names().index("cov_L")])
     rows = std[0, off : off + D * dec.cov_rank].reshape(D, dec.cov_rank)
     rows_perm = std_perm[0, off : off + D * dec.cov_rank].reshape(D, dec.cov_rank)

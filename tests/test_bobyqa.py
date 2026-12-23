@@ -2,13 +2,13 @@
 
 Mirrors ``test_madde.py``: the optimizer solves smooth problems as a strong
 local method, its native state round-trips through the canonical adapter, and
-the neural translator maps its gradient/Hessian/radius both directions.
+the neural translator maps its gradient/Hessian/radius.
 """
 
 import numpy as np
 import torch
 
-from algorithm_translation.models import NormContext, TranslatorPair
+from algorithm_translation.models import NormContext, Translator
 from algorithm_translation.optimizers.portfolio import PORTFOLIO
 from algorithm_translation.state import from_canonical, get_spec, to_canonical
 from algorithm_translation.state.canonical import CanonicalState, warm_start_optimizer
@@ -124,7 +124,7 @@ def test_bobyqa_canonical_shapes_and_roundtrip():
     assert st.specific["radius"].shape == ()
     back = from_canonical(st)
     st2 = to_canonical("BOBYQA", {**native, **back})
-    for name in get_spec("BOBYQA").field_names:
+    for name in st.specific:
         assert np.allclose(st.specific[name].numpy(), st2.specific[name].numpy(), atol=1e-5), (
             f"{name} not preserved"
         )
@@ -153,11 +153,11 @@ def test_untrained_translation_to_bobyqa_starts_at_its_own_fit():
     """The decoder predicts a small residual around BOBYQA's own model fit."""
     from algorithm_translation.models.prior import bobyqa_specific
 
-    pair = TranslatorPair("PSO", "BOBYQA").eval()
+    pair = Translator("PSO", "BOBYQA").eval()
     s = _rand_state("PSO", N=10, D=4)
     ctx = NormContext.from_shared(s.positions, s.values)
     with torch.no_grad():
-        out = pair.translate(s, "BOBYQA", ctx).specific
+        out = pair.translate(s, ctx).specific
     prior = bobyqa_specific(s, ctx)
     assert sorted(out) == ["grad", "hessian", "radius"]
     assert out["hessian"].shape == (2, 4, 4) and out["radius"].shape == (2,)
@@ -167,13 +167,13 @@ def test_untrained_translation_to_bobyqa_starts_at_its_own_fit():
     assert ((ratio > 0.8) & (ratio < 1.25)).all()
 
 
-def test_bobyqa_translates_both_directions():
+def test_bobyqa_as_source_and_target():
     for a, b in (("PSO", "BOBYQA"), ("BOBYQA", "PSO")):
-        pair = TranslatorPair(a, b).eval()
+        pair = Translator(a, b).eval()
         s = _rand_state(a)
         ctx = NormContext.from_shared(s.positions, s.values)
         with torch.no_grad():
-            out = pair.translate(s, b, ctx)
+            out = pair.translate(s, ctx)
         assert sorted(out.specific) == sorted(f.name for f in get_spec(b).specific)
         assert all(torch.isfinite(v).all() for v in out.specific.values())
 

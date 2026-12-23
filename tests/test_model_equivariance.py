@@ -7,7 +7,7 @@
 
 import torch
 
-from algorithm_translation.models import NormContext, TranslatorPair
+from algorithm_translation.models import NormContext, Translator
 from algorithm_translation.state.canonical import CanonicalState
 
 torch.manual_seed(0)
@@ -40,7 +40,7 @@ def _ctx(state):
 
 
 def test_particle_permutation_invariance_of_global_vec():
-    pair = TranslatorPair("PSO", "CMAES").eval()
+    translator = Translator("PSO", "CMAES").eval()
     s = _random_state("PSO")
     perm = torch.randperm(s.n)
     s_perm = CanonicalState(
@@ -52,15 +52,15 @@ def test_particle_permutation_invariance_of_global_vec():
         {k: v[:, perm] for k, v in s.specific.items()},
     )
     with torch.no_grad():
-        z1 = pair.encode(s, _ctx(s))
-        z2 = pair.encode(s_perm, _ctx(s_perm))
+        z1 = translator.encode(s, _ctx(s))
+        z2 = translator.encode(s_perm, _ctx(s_perm))
     # Pooling over particles -> global vector and dim-tokens are permutation-invariant.
     assert torch.allclose(z1.global_vec, z2.global_vec, atol=1e-5)
     assert torch.allclose(z1.dim_tokens, z2.dim_tokens, atol=1e-5)
 
 
 def test_coordinate_permutation_equivariance():
-    pair = TranslatorPair("PSO", "CMAES").eval()
+    translator = Translator("PSO", "CMAES").eval()
     s = _random_state("PSO")
     perm = torch.randperm(s.d)
 
@@ -79,8 +79,8 @@ def test_coordinate_permutation_equivariance():
 
     s_perm = permute_coords(s)
     with torch.no_grad():
-        out = pair.translate(s, "CMAES", _ctx(s))
-        out_perm = pair.translate(s_perm, "CMAES", _ctx(s_perm))
+        out = translator.translate(s, _ctx(s))
+        out_perm = translator.translate(s_perm, _ctx(s_perm))
 
     # mean (per-dim) should permute with the coordinate axes.
     assert torch.allclose(out.specific["mean"][..., perm], out_perm.specific["mean"], atol=1e-4)
@@ -90,10 +90,10 @@ def test_coordinate_permutation_equivariance():
 
 
 def test_covariance_output_is_psd():
-    pair = TranslatorPair("PSO", "CMAES").eval()
+    translator = Translator("PSO", "CMAES").eval()
     s = _random_state("PSO")
     with torch.no_grad():
-        out = pair.translate(s, "CMAES", _ctx(s))
+        out = translator.translate(s, _ctx(s))
     cov = out.specific["sigma_cov"]
     eig = torch.linalg.eigvalsh(0.5 * (cov + cov.transpose(-2, -1)))
     assert eig.min().item() > -1e-5

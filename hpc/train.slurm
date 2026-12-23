@@ -16,22 +16,14 @@ set -euo pipefail
 # --- what to train ------------------------------------------------------ #
 ALGO1="${1:-${ALGO1:-MADDE}}"         # first optimizer (algo_a)
 ALGO2="${2:-${ALGO2:-AMALGAM}}"     # second optimizer (algo_b)
-TRAINER="${3:-${TRAINER:-grpo}}"     # ppo | grpo
-# Anything after the third argument is appended to the train command; it comes
+# Anything after the second argument is appended to the train command; it comes
 # after the defaults below, so it overrides them (argparse keeps the last value).
-PAIR_ARGS=("${@:4}")
-
-case "${TRAINER,,}" in
-  ppo)  TRAINER=ppo ;;
-  grpo) TRAINER=grpo ;;
-  *) echo "error: TRAINER must be 'ppo' or 'grpo', got '${TRAINER}'" >&2; exit 2 ;;
-esac
-TRAIN_CMD=(uv run train "--${TRAINER}")
+PAIR_ARGS=("${@:3}")
 
 SEED="${SLURM_ARRAY_TASK_ID:-42}"
-RUN_NAME="${ALGO1}_${ALGO2}_${TRAINER}"
+RUN_NAME="${ALGO1}_${ALGO2}_grpo"
 # RUN_TAG (exported by the submitting shell, e.g. hpc/sweeps/) tells apart runs
-# of the same pair and trainer, so their checkpoints and W&B runs don't collide.
+# of the same pair, so their checkpoints and W&B runs don't collide.
 if [[ -n "${RUN_TAG:-}" ]]; then
   RUN_NAME="${RUN_NAME}_${RUN_TAG}"
 fi
@@ -61,9 +53,7 @@ if [[ -n "${SLURM_JOB_ID:-}" ]]; then
   scontrol update JobId="${SLURM_JOB_ID}" JobName="${RUN_NAME}" >/dev/null 2>&1 || true
 fi
 
-export OMP_NUM_THREADS=1
-export OPENBLAS_NUM_THREADS=1
-export MKL_NUM_THREADS=1
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 
 # --- Weights & Biases --------------------------------------------------- #
 if [[ ! -f .env ]]; then
@@ -74,24 +64,15 @@ fi
 COMMON_ARGS=(
   --dims 2 3 5 10 20 --fe-multiplier 1000 --switch-cdb 14 --updates 120
   --n-workers 46 --reward-seeds 8 --ent-coef 1e-3
-  --reward-mode relative --cov-rank 4 --rubber-ruler-fraction 0.5
+  --reward-mode relative --cov-rank 4
   --lr 3e-5 --std-lr-mult 5 --log-std-init -1.5
-  --zero-mean-init --mixture-fraction 0.9
+  --zero-mean-init --mixture-fraction 0.9 --rubber-ruler
+  --group-size 8 --groups-per-update 230 --epochs 2 --minibatch-size 64 --target-kl 0.05
   --save-every 10 --eval-max-problems 60 --eval-reps 2
 )
-# Options for one trainer only (see `uv run train --ppo --help` / `uv run train --grpo --help`).
-PPO_ARGS=()
-GRPO_ARGS=(--group-size 8 --groups-per-update 230 --epochs 2 --target-kl 0.05)
 
-if [[ "${TRAINER}" == ppo ]]; then
-  EXTRA_ARGS=("${PPO_ARGS[@]}")
-else
-  EXTRA_ARGS=("${GRPO_ARGS[@]}")
-fi
-
-echo "run: ${RUN_NAME} | ${TRAIN_CMD[*]} ${ALGO1} ${ALGO2} ${PAIR_ARGS[*]-} ${CV_ARGS[*]-} | seed ${SEED} | ${MODEL_DIR}/"
-"${TRAIN_CMD[@]}" "${ALGO1}" "${ALGO2}" \
-  "${COMMON_ARGS[@]}" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
+echo "run: ${RUN_NAME} | ${ALGO1} ${ALGO2} ${PAIR_ARGS[*]-} ${CV_ARGS[*]-} | seed ${SEED} | ${MODEL_DIR}/"
+uv run train "${ALGO1}" "${ALGO2}" "${COMMON_ARGS[@]}" \
   ${PAIR_ARGS[@]+"${PAIR_ARGS[@]}"} ${CV_ARGS[@]+"${CV_ARGS[@]}"} \
   --seed "${SEED}" \
   --wandb --wandb-run-name "${RUN_NAME}" \

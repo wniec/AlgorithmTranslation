@@ -5,9 +5,8 @@ from __future__ import annotations
 
 import pandas as pd
 
-from algorithm_translation.analysis.common import HANDOFFS, REFERENCES
 from algorithm_translation.cli.analyze import ERT_NOTE
-from algorithm_translation.evaluation.heldout import heldout_metrics
+from algorithm_translation.evaluation.heldout import HANDOFFS, REFERENCES, heldout_metrics
 
 
 def holistic_tables(df: pd.DataFrame) -> str:
@@ -25,12 +24,12 @@ def holistic_tables(df: pd.DataFrame) -> str:
             "tie_rate/aocc_vs_prior",
             "win_rate/aocc_vs_source_only",
             "win_rate/aocc_vs_target_only",
-            "win_rate/translated_vs_lossy",
+            "win_rate/translated_vs_population",
             "win_rate/translated_vs_cold",
             "win_rate/translated_vs_prior",
             "log10_prec/translated",
             "log10_prec/prior",
-            "log10_prec/lossy",
+            "log10_prec/population",
             "log10_prec/cold",
             "log10_prec/source_only",
             "log10_prec/target_only",

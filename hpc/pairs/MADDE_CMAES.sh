@@ -14,7 +14,5 @@ PAIR_ARGS=(
   # so the core's --switch-cdb 14 puts most switches before it holds anything.
   --switch-cdb 4
 )
-GRPO_PAIR_ARGS=()
-PPO_PAIR_ARGS=()
 
 source "$(dirname "$0")/../pair_runner.sh"

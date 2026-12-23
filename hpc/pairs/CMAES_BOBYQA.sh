@@ -10,7 +10,5 @@ PAIR_ARGS=(
   --dims 3 5 10 20
   --reward-seeds 1
 )
-GRPO_PAIR_ARGS=()
-PPO_PAIR_ARGS=()
 
 source "$(dirname "$0")/../pair_runner.sh"

@@ -1,15 +1,15 @@
-"""Training-only "rubber ruler" augmentation of BBOB problems.
+"""The "rubber ruler" augmentation of BBOB problems.
 
 A rubber-ruler problem is a base BBOB (or MA-BBOB mixture) problem whose
 *objective values* are passed through a random, strictly increasing warp
 ``psi`` -- the Rubber Ruler transform of Tanaka et al. (arXiv:2611.20440), their
 Eq. 9. The warp preserves the ordering of points (so the optimum location, and
 the search trajectory of comparison-based optimizers, are unchanged) but bends
-the value scale the policy and critic see. It therefore augments the training
-set along a *value-space* axis: it regularizes the value-based observations
-(``env._observation``: ``tanh(best/range)``) and
-the AOCC/value reward against the exact objective scale of BBOB -- the shortcut
-that feature-based models latch onto -- without changing the landscape.
+the value scale the policy and the reward see: it keeps the policy from relying on
+the exact objective scale of BBOB, without changing the landscape.
+
+It is all or nothing (``--rubber-ruler``): every problem is warped, in training and in
+the test set, BBOB functions and mixtures alike, each by its own random warp, or none is.
 
 Construction of ``psi`` (D_spline, Eq. 9), per warp seed:
 
@@ -36,20 +36,16 @@ base ``bbob_f03_i01_d10`` warped by seed 42. The base may itself be a mixture.
 
 Cost: the warp is one ``numpy`` interpolation per objective call on top of the
 base evaluation; the ``f_max`` sample and the ``psi`` grid are built once per id
-(cached). It runs on a plain BBOB function (~2.5 us), so unlike MA-BBOB it adds
-generalization pressure without the per-evaluation tax.
+(cached).
 """
 
 from __future__ import annotations
 
 import re
-from collections import defaultdict
 from functools import lru_cache
 
 import numpy as np
 from scipy.interpolate import CubicSpline
-
-from algorithm_translation.suite.mixtures import is_mixture, mixture_count
 
 # psi family (Eq. 9).
 RR_K_MIN, RR_K_MAX = 4, 7
@@ -170,23 +166,13 @@ class RubberRulerProblem:
         return cls(base, f_min, f_max, t, psi)
 
 
-def add_rubber_ruler(train_ids: list[str], fraction: float, seed: int = 0) -> list[str]:
-    """``train_ids`` plus rubber-ruler copies making up ``fraction`` of the
-    result, per dimension. Each copy wraps a BBOB training problem (never a
-    mixture or an existing copy) in a fresh random warp. Deterministic in
+def add_rubber_ruler(problem_ids: list[str], seed: int = 0) -> list[str]:
+    """Every problem of ``problem_ids`` wrapped in its own random warp. Deterministic in
     ``seed``."""
-    if fraction <= 0.0:
-        return list(train_ids)
-    pools: dict[int, list[str]] = defaultdict(list)
-    for pid in train_ids:
-        if is_mixture(pid) or is_rubber(pid):
-            continue  # warp only pure BBOB problems
-        pools[int(pid.rsplit("_d", 1)[1])].append(pid)
-    rng = np.random.default_rng(seed)
-    out = list(train_ids)
-    for dim in sorted(pools):
-        pool = pools[dim]
-        for _ in range(mixture_count(len(pool), fraction)):
-            base_id = str(rng.choice(pool))
-            out.append(rubber_id(base_id, int(rng.integers(0, 2**31 - 1))))
-    return out
+    warps = np.random.default_rng(seed).integers(0, 2**31 - 1, size=len(problem_ids))
+    return [rubber_id(pid, w) for pid, w in zip(problem_ids, warps, strict=True)]
+
+
+def base_problem(problem_id: str) -> str:
+    """The problem under the warp; ``problem_id`` itself when it has none."""
+    return parse_rubber_id(problem_id)[0] if is_rubber(problem_id) else problem_id

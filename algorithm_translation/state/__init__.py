@@ -8,8 +8,6 @@ from algorithm_translation.state.canonical import (
     warm_start_optimizer,
 )
 from algorithm_translation.state.schema import (
-    SHARED_FIELDS,
-    Constraint,
     Field,
     Role,
     StateSpec,
@@ -20,9 +18,7 @@ from algorithm_translation.state.schema import (
 )
 
 __all__ = [
-    "SHARED_FIELDS",
     "CanonicalState",
-    "Constraint",
     "Field",
     "Role",
     "StateSpec",

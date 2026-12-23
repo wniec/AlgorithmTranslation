@@ -3,7 +3,7 @@
 Studying whether a neural network can **translate the internal state of one
 metaheuristic into another** — turning a PSO swarm (positions + **velocities** +
 personal bests) into an equivalent CMA-ES search distribution (mean +
-**covariance** + step-size + evolution paths), and back.
+**covariance** + step-size + evolution paths).
 
 When a dynamic-algorithm-selection controller switches optimizers mid-run, the
 hand-off is normally *lossy*: the shared population is carried but every
@@ -17,11 +17,11 @@ state splits into:
 
 - **shared** fields — positions, values, best-so-far — the fixed "circumstances"
   of a switch, carried verbatim and never translated;
-- **specific** fields — the algorithm's own machinery, which a bidirectional
-  translator learns to map between algorithms.
+- **specific** fields — the algorithm's own machinery, which a translator learns to
+  map from the source to the target.
 
-Translatable optimizers (`algorithm_translation/optimizers/`): **PSO** and its
-variants `SPSO`/`SPSOL`/`CPSO` (per-particle velocities + personal bests),
+Translatable optimizers (`algorithm_translation/optimizers/`): **PSO** (alias
+`SPSO`; per-particle velocities + personal bests),
 **CMA-ES** (mean + covariance + step-size + evolution paths), **MadDE** (Biswas
 et al., CEC 2021 — a self-adaptive DE whose translated field is its **external
 archive**, a variable-size *point-set*), and **BOBYQA** (a model-based trust
@@ -39,9 +39,9 @@ the current point, the Hessian approximation `B = H⁻¹` (loaded back into the
 memory exactly, with `|λ|` so saddles still give descent) and the step cap as
 `radius`. Its shared population is the last `N` evaluated points.
 The archive is a distinct `POINT_SET` field type: the encoder pools it
-(set-equivariant), and the decoder regenerates it as `round(2.3·N)` points
-seeded from the carried population. Any pair can be translated. (`IPSO` is in
-the portfolio but not translatable: it restarts from one particle and grows.)
+(set-equivariant). Into MadDE, the computed prior fills its `round(2.3·N)` slots with
+copies of the carried population, and the decoder moves and stretches that cloud with
+one shift and one log-scale per coordinate (`2·D` numbers). Any pair can be translated.
 
 CMA-ES's search distribution, BOBYQA's quadratic model and the EDAs'
 distributions are **computed**
@@ -93,20 +93,19 @@ CMA-ES's whitened units and `p_c` in units of `C`'s per-coordinate std (both
 paths' stationary scales), so its action has `(3 + rank)·D + 2` numbers. A zero
 action reproduces the computed state, whose paths are zero.
 
-A `TranslatorPair` holds an encoder + decoder head per algorithm. Translating
-`A -> B` reuses A's population and only decodes B's specific fields. It is trained
-with reinforcement learning (PPO or GRPO, below) on the downstream optimization
-reward.
+A `Translator` is one direction, `A -> B`: an encoder of A's state and a decoder of
+B's. It reuses A's population and only decodes B's specific fields. It is trained
+with reinforcement learning (GRPO, below) on the downstream optimization reward.
 
 The network is **set-equivariant**: permutation-invariant over particles
 (DeepSets pooling) and permutation-equivariant over coordinate axes (attention
 over per-dimension tokens with a covariance-derived bias). One model spans all
-problem dimensions `D` and population sizes `N`. The covariance is decoded as
-`L Lᵀ + diag(d)`, PSD by construction.
+problem dimensions `D` and population sizes `N`. A decoded covariance is
+PSD by construction.
 
 By default the encoder sees only the source's state at the switch: its current
 population, its own memory (archive, personal bests, covariance, ...) and the
-best point so far. With `--use-history` (both trainers) it also reads the best
+best point so far. With `--use-history` it also reads the best
 `10·D` points the source evaluated before the switch, as one more point set
 (coordinates and values, pooled like the archive). They are input only: the
 target still receives the current population. The option is stored in the
@@ -122,7 +121,7 @@ uv sync
 
 ## Logging (Weights & Biases)
 
-Both trainers can log metrics to W&B. Copy the example env file and fill in your
+The trainer can log metrics to W&B. Copy the example env file and fill in your
 credentials (the file is git-ignored and loaded automatically):
 
 ```bash
@@ -130,36 +129,25 @@ cp .env.example .env      # then edit WANDB_API_KEY / WANDB_PROJECT / WANDB_ENTI
 ```
 
 Then pass `--wandb` (optionally `--wandb-project` / `--wandb-run-name`) to
-`uv run train --ppo` or `uv run train --grpo`. Per-update metrics are logged. Set
+`uv run train`. Per-update metrics are logged. Set
 `WANDB_MODE=offline` to sync later, or `disabled` to turn it off. Without
 `--wandb` nothing W&B-related is touched.
 
-## Train with reinforcement learning (PPO or GRPO)
+## Train with reinforcement learning (GRPO)
 
 We want the translated state to make the target optimizer *optimize well*, which
-is non-differentiable. The RL trainers optimize that true objective directly over
-a Gymnasium environment, with the set-equivariant translator network as the
-policy. Two interchangeable trainers are provided; they share their environment,
-CLI, and W&B/checkpoint plumbing (`algorithm_translation/cli/common.py`) and differ only in the
-learning algorithm. Both run through one console script, `uv run train`, and the
-learning algorithm must be chosen explicitly with `--ppo` or `--grpo`
-(`uv run train --ppo --help` / `--grpo --help` list each one's options):
+is non-differentiable. The trainer optimizes that true objective directly, with the
+set-equivariant translator network as the policy:
 
 ```bash
-# on-policy, stochastic-action PPO
-uv run train --ppo PSO CMAES -d 2 3 5 --n-individuals 12 \
-    --fe-multiplier 2000 --updates 100 --rollout-steps 1024
-
-# critic-free GRPO: a group of sampled translations per switch state
-uv run train --grpo PSO CMAES -d 2 3 5 --n-individuals 12 \
-    --fe-multiplier 2000 --updates 100 --groups-per-update 128 --group-size 8
+uv run train PSO CMAES -d 2 3 5 --n-individuals 12 \
+    --updates 100 --groups-per-update 128 --group-size 8
 ```
 
-Shared across both trainers:
-
-- **Environment** (`algorithm_translation/rl/env.py`, a `gymnasium.Env`): one episode is a BBOB run
+- **Environment** (`algorithm_translation/rl/env.py`): one episode is a BBOB run
   with a single hand-off at a log-sampled switch point (the target then runs to
-  the end of the budget; every switch is `algo_a → algo_b`); the observation is the source optimizer's
+  the end of the budget, `--fe-multiplier` × D evaluations, default 1000 × D in
+  training and evaluation alike); the observation is the source optimizer's
   state, the action is the target optimizer's state (the translation). Each algo
   may run its own population size (`--n-individuals-a` / `--n-individuals-b`); the
   action is decoded onto the source's `N` and the assembled warm-start resized to
@@ -170,11 +158,12 @@ Shared across both trainers:
   with one, it is resized to exactly that. A target population larger than the
   source's is filled with the source's best evaluated points (the best `N` of its
   population and evaluation history together); only an explicit size the
-  history cannot fill gets jittered copies. Translated, prior and lossy
-  hand-offs are sized the same way, in training and in both evaluators.
+  history cannot fill gets jittered copies. Translated, prior and population
+  hand-offs are sized the same way, in training and in evaluation.
 - **Reward** (`--reward-mode`): every mode is `score(translated run) −
   score(baseline run)`. Each run's segment is scored by **AOCC** (area over the
-  convergence curve, relative to the gap to the BBOB optimum at the switch), or
+  convergence curve, relative to the gap to the optimum at the switch; every training and test
+  problem knows its optimum), or
   by the log-scaled best-so-far improvement with `--endpoint-reward`. Modes
   differ only in the baseline:
   - `noswitch` **(default)** — the source optimizer simply continuing. Signed:
@@ -182,115 +171,115 @@ Shared across both trainers:
     negative when it does worse.
   - `absolute` — no baseline (0): the translated run's own score.
   - `relative` — the hand-off available without a network: the computed warm
-    start into CMA-ES, BOBYQA, LBFGS, UMDA or AMALGAM (see above), the lossy default
-    for other targets.
+    start into CMA-ES, BOBYQA, LBFGS, UMDA or AMALGAM (see above), only the
+    shared population for other targets.
   - `coldtarget` — the target optimizer run cold for the whole budget.
 
   A comma-separated list sums several modes (`mixed` = `noswitch,relative`).
   Each non-`absolute` mode runs one extra counterfactual optimizer per step
-  (~2× cost each). Except for a pure `absolute` reward, a per-direction mean
-  reward is logged (`reward/PSO->CMAES`, `reward/CMAES->PSO`).
+  (~2× cost each). With several modes each one's mean is logged as
+  `reward/<mode>`.
 - **Action**: the decoded target fields, with the covariance emitted in factor
-  space → stays PSD. Both trainers put a Gaussian over these coordinates (same
-  policy network, `ActorCritic`).
-- **Critic**: its own encoder (decoupled from the actor). It additionally
-  consumes a side-input of the 2 progress scalars (running-normalized). This
-  feeds **only the critic** (the actor/translator stays a function of the
-  optimizer state alone, so the evaluator (`uv run eval`) is unaffected).
-- **Normalization** (on by default): rewards are scaled by the running std of the
-  return (one step per episode, so the reward itself), and the scalar context observation is standardized by its
-  running mean/std — both persisted across updates so value targets and
-  advantages stay at ~unit scale. The structured optimizer state is already
-  per-sample normalized inside the network (`NormContext`). Disable with
-  `--no-norm-reward` / `--no-norm-obs`. (Logged `return` is always the raw value.)
-- **Grouping**: both loops are custom (no SB3) so they handle variable `D`/`N`
-  and the structured covariance action; minibatches are grouped by
-  `(target_algo, D, N)` so every batch is shape-homogeneous.
-
-**PPO** (`algorithm_translation/rl/ppo/`, on-policy): clipped-surrogate over each update's
-fresh rollout (an episode is one step, so the advantage is `r - V(s)`), with PPO value-clipping and a Huber value loss so
-a value-function spike can't swamp the policy gradient. Exploration is a learned
-Gaussian whose log-std is **per action segment per target algorithm** (e.g.
-CMA-ES's mean shift, its covariance factor, and PSO's per-particle
-velocities each get their own std) — a single global scalar can't express the
-different natural scales of those fields — plus a bounded per-dimension residual
-read from the encoder, so exploration adapts to the population. The base
-log-stds sit in their own optimizer param group at `lr × --std-lr-mult`, since
-these few scalars need a far larger step than the rest of the network to track
-their optimum. Saves
-`models/PSO_CMAES_ppo.pt`.
+  space → stays PSD. The policy (`TranslationPolicy`) puts a Gaussian over these
+  coordinates. Its log-std is learned **per action segment** (e.g. CMA-ES's mean
+  shift, its covariance factor, and PSO's per-particle velocities each get their own),
+  since a single global scalar can't express the different natural scales of those
+  fields, plus a bounded per-dimension residual read from the encoder, so exploration
+  adapts to the population. The base log-stds sit in their own optimizer param group
+  at `lr × --std-lr-mult`: these few scalars need a far larger step than the network.
 
 The action mean starts near 0 (the decoder's output layers are scaled by 0.01),
-i.e. near the computed prior for targets that have one. `--zero-mean-init`
-(both trainers) makes it exactly 0, so the initial deterministic translation
-is the prior itself. For targets without a prior (PSO, MadDE) a zero action
-is only the raw decoder's zero, and the trainers print a warning.
+i.e. near the computed prior for targets that have one. `--zero-mean-init` makes it
+exactly 0, so the initial deterministic translation is the prior itself. For targets
+without a prior (PSO) a zero action is only the raw decoder's zero, and the
+trainer prints a warning.
 
-**GRPO** (`algorithm_translation/rl/grpo/`, critic-free): with a single switch
-per episode the task is a contextual bandit, so instead of a learned value
-baseline every switch state gets a group of `--group-size` sampled translations.
-Each is scored from that same state under the same post-switch seeds
-(`TranslationEnv.evaluate_action`, which does not advance the episode), and its
+**GRPO** (`algorithm_translation/rl/grpo/`): with a single switch per episode the task
+is a contextual bandit, so instead of a learned value baseline every switch state gets
+a group of `--group-size` sampled translations. Each is scored from that same state
+under the same post-switch seeds (`TranslationEnv.evaluate_action`), and its
 advantage is its reward minus the group mean (Dr. GRPO: not divided by the
 group std, so low-signal groups give small gradients). Between-problem and
 seed variance cancel inside a group. The action-independent reward baselines
 (`noswitch` / `relative` / `coldtarget`) cancel exactly, so `--reward-mode` only
 affects what is logged; each baseline is run once per group and cached. The
-update is PPO's clipped surrogate over these advantages (`--epochs`,
-`--minibatch-size`, `--clip`), on-policy, with no critic, value loss, GAE or
-reward/observation normalization. Logged extras: `group_reward_std` (how much
-the action matters within a state), `zero_adv_group_frac`, `approx_kl`,
-`clip_frac`. Cost per update: `--groups-per-update` warmups plus
+update is PPO's clipped surrogate over these advantages (`--epochs`, `--clip`), without
+a critic:
+
+- A minibatch is a random set of about `--minibatch-size / --group-size` **whole
+  groups**. Groups whose states differ in `D` or `N` cannot be stacked (MadDE's
+  population shrinks during a run, so its `N` depends on the switch point), so each
+  shape is a batch of its own and their gradients accumulate into one step.
+- After each epoch the KL divergence from the policy that sampled the actions is
+  measured over all of the update's samples (`approx_kl/epoch<e>`); above
+  `1.5 × --target-kl` the remaining epochs are skipped.
+
+Other logged metrics: `group_reward_std` (how much the action matters within a state),
+`zero_adv_group_frac`, `clip_frac`. Cost per update: `--groups-per-update` warmups plus
 `groups × group-size × --reward-seeds` target runs plus one set of baselines per
-group. Saves `models/PSO_CMAES_grpo.pt`.
+group. Saves `models/PSO_CMAES_grpo.pt`, which `uv run eval` reads.
 
-Either checkpoint is consumed directly by `uv run eval`
-(`--model models/PSO_CMAES_ppo.pt` or `..._grpo.pt`).
+**Reproducibility**: a `--seed` determines the run. Every episode (problem, switch
+point, optimizer seeds, sampled actions) is a function of the seed and its index alone,
+so `--n-workers` only changes the speed. (Different CPUs or library versions can still
+differ in the last digits, which optimizer runs amplify.)
 
-**Train/test scenario** (both trainers, `--scenario`): every run is either
+**Train/test scenario** (`--scenario`): every run is either
 `lopo` (**leave-some-problems-out**, default: held-out BBOB *functions*, chosen
 by `--split easy|hard|random|cv`, where `cv` holds out fold `--fold` of `--n-folds`
 (default 3, stratified by BBOB group, seeded by `--split-seed`); instances are ignored, both sides use all 15
 unless `--instances` restricts them) or `loio` (**leave-some-instances-out**: the
 same functions, `--functions` default all 24, trained on `--instances`, default
 1-5 and 71-75, and tested on the held-out `--test-instances`, default 76-80). Envs only ever see the train problems; the split
-is stored in every checkpoint (`ckpt["split"]`), and `uv run eval` /
-`uv run eval-switch` default to that held-out set and always drop training
-problems.
+is stored in every checkpoint (`ckpt["split"]`), and `uv run eval` defaults to that
+held-out set and always drops training problems.
 
-**Training mixtures** (`--mixture-fraction f`, default 0): adds MA-BBOB-style
-mixtures (IOH `ManyAffine`, `suite/mixtures.py`) so they make up a fraction `f` of
-each dimension's training problems; `0.5` adds one per BBOB problem. Each mixes
-2-4 of the *training* functions with random weights, sub-function instances and
-a shared optimum in [-4, 4]^D, so a held-out function never gets weight. Ids such
-as `mabbob_f04-10-13_s00017_d10` rebuild the problem exactly (`--mixture-seed`
-picks the set). Test sets never contain mixtures. A mixture evaluates all 24
-BBOB functions per call, about 35 µs per evaluation at D=10 against about 2.5 µs
-for a single function.
+**Mixtures** (`--mixture-fraction f`, default 0): adds MA-BBOB-style mixtures (IOH
+`ManyAffine`, `suite/mixtures.py`) so they make up a fraction `f` of each dimension's
+problems, **in training and in the test set alike**; `0.5` adds one per BBOB problem.
+Each mixes 2-4 functions with random weights, sub-function instances and a shared
+optimum in [-4, 4]^D. Training problems mix only training functions and test problems
+only test functions, so nothing leaks between the two (with `loio` the functions are the
+same on both sides, but no mixture is shared). Ids such as
+`mabbob_f04-10-13_s00017_d10` rebuild the problem exactly (`--mixture-seed` picks the
+set). The test set grows with `f`: `0.9` makes it ten times larger. A mixture evaluates
+all 24 BBOB functions per call, about 35 µs per evaluation at D=10 against about 2.5 µs
+for a single function. `--max-problems` caps an evaluation (`hpc/post_training.sh`:
+1500, a seeded random sample).
+
+**Rubber ruler** (`--rubber-ruler`, off by default): warps the objective values of
+**every** problem, training and test, BBOB functions and mixtures alike, each by its own
+random strictly-increasing map (arXiv:2611.20440, Eq. 9; `suite/rubber_ruler.py`). The
+landscape, the ranking of points and the optimum stay the same; the value scale does not,
+so the policy cannot rely on it. It is applied after `--mixture-fraction` and does not
+change the share of mixtures. On a warped test set, final precision and ERT are measured
+on the warped values, so they are not comparable with published BBOB numbers.
+
+Both flags are given to `train` only and stored in the checkpoint; `uv run eval` follows
+them. A checkpoint from before they covered the test set keeps the plain BBOB test set
+stored in it, so its scores are not comparable with newer ones.
 
 **Autosave + evaluation**: every `--save-every` updates (default 1; 0
 disables) the weights are saved to `<out>_upd00001.pt`, `<out>_upd00002.pt`, ... and that checkpoint
-is evaluated on up to `--eval-max-problems` held-out problems per direction
+is evaluated on up to `--eval-max-problems` held-out problems
 (same episodes every time, fixed by `--eval-seed`), each re-run under
 `--eval-reps` optimizer seeds (default: `--reward-seeds`) and averaged. The scores are stored in the
 checkpoint (`ckpt["eval"]`) and, with `--wandb`, logged as `eval/*`
-(`log10_prec/{translated,prior,lossy,cold}`, `win_rate/translated_vs_*` on
-final values, per direction and averaged under `eval/mean/*`).
+(`log10_prec/{translated,prior,population,cold}`, `win_rate/translated_vs_*` on
+final values).
 
 Each episode also runs the **prior** hand-off, the exact training `relative`
 baseline (same seed and hand-off size), and scores every hand-off with the
 training reward's AOCC term. So `reward/relative` (translated minus prior AOCC)
 is directly comparable to the training reward under `--reward-mode relative`.
-`win_rate/aocc_vs_{prior,lossy,cold}` are AOCC-based with ties counted as half
+`win_rate/aocc_vs_{prior,population,cold}` are AOCC-based with ties counted as half
 (`tie_rate/*` reports them). The older `win_rate/translated_vs_*` compare final
 values only and count an exact tie as a loss, and the AOCC floor makes such
 ties common. `by_fn/fNN/{reward/relative,win_rate/aocc_vs_prior}` break both
 down per function; these are not sent to W&B, only to `<stem>.metrics.jsonl`
-and the checkpoint, where `uv run analyze` reads them. `--eval-train-problems N` also scores N pure BBOB
-*training* problems (mixtures excluded) as `eval_train/*`. Comparing
-`eval_train/*` with `eval/*` isolates the generalization gap; comparing it with
-the training reward isolates the effect of sampled vs mean actions and of
-mixtures.
+and the checkpoint, where `uv run analyze` reads them. `--eval-train-problems N` also scores
+N *training* problems as `eval_train/*`. Comparing `eval_train/*` with `eval/*` isolates the generalization gap; comparing it with
+the training reward isolates the effect of sampled vs mean actions.
 
 ## Train on a Slurm cluster (`hpc/`)
 
@@ -298,16 +287,15 @@ Set `SLURM_PARTITION_NAME`, `SLURM_ACCOUNT_NAME` and, optionally,
 `SLURM_MAIL_USER` in `.env` (see `.env.example`), then:
 
 ```bash
-hpc/pairs/MADDE_CMAES.sh                  # one pair (GRPO), 3-fold CV: runs _s1.._s3
+hpc/pairs/MADDE_CMAES.sh                  # one pair, 3-fold CV: runs _s1.._s3
 CV_FOLDS=0 hpc/pairs/MADDE_CMAES.sh       # fixed easy split, one run (seed 42)
 CV_FOLDS=0 hpc/pairs/MADDE_CMAES.sh --array=1-3   # fixed split, seeds 1-3
-TRAINER=ppo hpc/sweeps/pairs.sh             # every pair in hpc/pairs/
-hpc/submit.sh SPSO BOBYQA grpo --updates 200   # any pair, with train overrides
+hpc/sweeps/pairs.sh                       # every pair in hpc/pairs/
+hpc/submit.sh SPSO BOBYQA --updates 200   # any pair, with train overrides
 ```
 
 `hpc/train.slurm` holds the resources and the shared training options. Each pair
-runner overrides them for its pair (`PAIR_ARGS`, plus `GRPO_PAIR_ARGS` /
-`PPO_PAIR_ARGS` for trainer-only options), with the reason next to each. To add
+runner overrides them for its pair (`PAIR_ARGS`), with the reason next to each. To add
 a pair, copy a runner in `hpc/pairs/`.
 
 The pair runners cross-validate by default, like the grid sweep: with `CV_FOLDS=3`
@@ -324,31 +312,35 @@ uv run eval PSO CMAES -d 2 3 5 --n-individuals 12 --max-problems 60
 
 On the BBOB **test** split, warms up the source optimizer to a switch point
 sampled log-uniformly over the budget (one switch per problem, drawn
-independently), then switches to the target under three hand-offs and reports
+independently), then switches to the target under four hand-offs and reports
 the best objective reached by each:
 
 - **translated** — source state run through the trained translator;
-- **lossy** — carry only the shared population (current default);
+- **prior** — the hand-off available without a network: the computed warm start for a
+  target that has one, otherwise the same as **population**;
+- **population** — only the shared population. The target takes what it can use: CMA-ES,
+  for one, only the best point;
 - **cold** — fresh target, ignores the source, with only the budget left.
 
 Two runs without a switch are scored on the same evaluations after the switch:
 **source_only** (the same source run, not stopped) and **target_only** (the target
 from the first evaluation, with the full budget).
 
-Success = translated ≥ lossy on average.
+Success = translated beats the **prior** on average (AOCC): what the network adds to
+what can be computed without it.
 
 It scores the whole test set by default; `--max-problems N` takes a random N of it
 (always the same N for a given `--seed`) for a quick check.
 
 Add `--save results/<name>.csv` to keep every episode (one row per problem ×
-seed × direction) for `uv run analyze`, and `--reps K` to re-run each episode
+seed) for `uv run analyze`, and `--reps K` to re-run each episode
 with K optimizer seeds (default: 5).
 
 ## Analyze (figures and tables)
 
 ```bash
 # everything in one command: evaluate, analyze, and the behaviour analysis
-uv run --group analysis eval MADDE CMAES --model models/MADDE_CMAES_grpo.pt --fe-multiplier 1000 \
+uv run --group analysis eval MADDE CMAES --model models/MADDE_CMAES_grpo.pt \
     --analyze results/madde_cmaes
 # training run(s): pass the --out path the trainer used
 uv run analyze models/MADDE_CMAES_grpo.pt
@@ -364,7 +356,7 @@ uv run analyze --wandb ENTITY/PROJECT/RUN_ID
 
 What it needs on disk:
 
-- **for a training run**: `<stem>.metrics.jsonl` next to the checkpoint. Every
+- **for a training run**: `<stem>.metrics.jsonl` next to the checkpoint. The
   trainer writes it (with or without `--wandb`), so copy it back from the
   cluster together with the `.pt`. For older runs without it, the autosaves
   `<stem>_upd#####.pt` are enough for the checkpoint-eval figures (each
@@ -379,18 +371,19 @@ Output, in `--out-dir` (default `analysis/out`, git-ignored):
 | `eval_curves.png` | checkpoint evals over training: gain over the prior, win rates, precision; held-out solid, held-in (`--eval-train-problems`) dashed |
 | `by_function_<run>_<split>.png` | gain over the prior per BBOB function × checkpoint |
 | `episodes_gain.png` | per function: every episode's AOCC gain over the prior, mean and 95% CI (over problems) |
-| `episodes_outcomes.png` | win / tie / loss shares against the prior, lossy and cold hand-offs and each optimizer alone |
+| `episodes_outcomes.png` | win / tie / loss shares against the prior, population and cold hand-offs and each optimizer alone |
 | `episodes_precision.png` | final log10 precision of each hand-off and each optimizer alone |
 | `episodes_ert.png` | Expected Running Time (FEs/dimension) and success rate per precision target (1e1 … 1e-7), for each hand-off and each optimizer alone |
 | `episodes_ert_by_function.png` | ERT speedup over the prior (ERT prior / ERT translated) per function × target |
-| `summary.md`, `runs.csv`, `episodes.csv`, `ert.csv` | the numbers: last and best checkpoint per run, per-function episode statistics, ERT per function × dimension × target |
+| `summary.md`, `runs.csv`, `episodes.csv`, `ert.csv` | the numbers: last checkpoint per run, per-function episode statistics, ERT per function × dimension × target |
 
 ERT is COCO's: FEs spent by all runs, failed ones their whole budget, divided by the
 number of successes. FEs are counted from the start of the run, so they include the
 warmup every hand-off shares, and targets reached before the switch (`before_switch`)
 pull the speedup towards 1. Use `--reps` for enough runs per function × dimension.
 CSVs saved before the `fe_<run>_<target>` columns existed have no ERT: re-run
-`uv run eval --save`.
+`uv run eval --save`. Older files call the population hand-off `lossy`; they are read
+as `population`.
 
 `uv run eval --analyze DIR` writes the above to `DIR`, and to `DIR/behaviour` the
 output of `algorithm_translation/analysis/behaviour_analysis.py` on the same episodes (interactive HTML,
@@ -402,6 +395,14 @@ plus PNG when Chrome is available: `uv run --group analysis plotly_get_chrome`):
 | `geometry.html` | the decoded CMA-ES state vs the prior: step scale, eigenvalues, orientation, mean offset, evolution paths (CMA-ES target only) |
 | `latent.html` | the encoder's latent: PCA, distance to the training states vs gain, invariance to value rescaling, linear probes |
 | `summary.md`, `rows.csv`, `g_held.npy`, `g_train.npy` | the numbers, one row per episode, and the latents |
+
+### What to report
+
+There is no validation set: the only held-out problems are the test problems. So a final
+claim uses the **last checkpoint** of a run (`<out>.pt`, what `hpc/post_training.sh`
+evaluates) and **settings chosen before training**. Picking the best autosave, or the best
+cell of a sweep, by its held-out score makes that score optimistic. The checkpoint curves
+and the other cells show how sensitive the result is, not which number to quote.
 
 ### Everything after training, in one command
 
@@ -417,7 +418,7 @@ writes to `results/post_training` (`OUT=...` changes it): `report.md` /
 `summary.csv` compare all runs (`algorithm_translation/analysis/compare_variants.py`:
 gain over the prior per seed, function and dimension, Wilcoxon tests with Holm correction, and how much of
 the gain comes from the points, the computed warm start and learning;
-`gain_sources.csv`), and whether switching beats either optimizer alone
+`gain_sources.csv`; BBOB problems and mixtures are reported apart), and whether switching beats either optimizer alone
 (`versus_alone.csv`),
 `runs/<run>/` holds each model's figures and `pairs/<A>_<B>/` the overlaid runs.
 Rerunning skips models already evaluated with the same options (`FORCE=1` redoes
@@ -436,27 +437,30 @@ Each sweep keeps its models in `models/sweeps/<sweep>/` and its results in
 `SWEEP=list hpc/post_training.sh` lists the sweeps found. `--use-history` runs carry
 a `_hist` tag in the same folder. A plain `hpc/submit.sh` run still goes to `models/`.
 The grid sweep trains every `CDB_VALUES` × `RANK_VALUES` cell (default 6 × 5, × 3
-seeds = 90 jobs; `DRY_RUN=1` lists them). Its runs were trained on different switch
-points, so their own evals don't compare: `MADDE_CMAES_grid_eval.sh` runs the whole
-post-training (`hpc/post_training.sh`) once per eval cdb in `EVAL_CDBS`, every model at
-that cdb, into `results/sweeps/MADDE_CMAES_grid/evalcdb<c>/` (CSVs, figures per model,
-the runs overlaid, and a report against `GRID_REFERENCE`). `report`, run after the jobs,
-redoes those reports and writes `grid.md`, the gain over the prior as a cdb × rank table.
+seeds = 90 jobs; `DRY_RUN=1` lists them). `MADDE_CMAES_grid_eval.sh` runs the
+post-training (`hpc/post_training.sh`) on them, each model once at the `--switch-cdb` it
+was trained with and `REPS` (default 5) optimizer seeds per problem, into
+`results/sweeps/MADDE_CMAES_grid/own_cdb/` (CSVs, figures per model, the runs overlaid,
+a report). `report`, run after the jobs, writes `grid.md`, the gain over the prior as a
+cdb × rank table. Models trained at different cdbs switch at different points, so compare
+ranks within a cdb row; `EVAL_CDBS="1 4"` evaluates every model at those cdbs instead
+(into `evalcdb<c>/`), which makes the rows comparable too.
 
 By default (`CV_FOLDS=3`) a cell's three runs are a 3-fold cross-validation over BBOB
 functions: run `_s<k>` trains with `--split cv --fold <k-1>` (folds stratified by BBOB
 group, the same for every cell), so the three models together are tested on all 24
 functions, each by a model that never trained on it. `CV_FOLDS=0` goes back to the
 fixed lopo split with three seeds. The report tests the gain over the prior with
-functions as samples (`p_fn_holm`) and every cell against `GRID_REFERENCE` (default
-`cdb4_rank4`, the pair's current setting) with a paired Wilcoxon test over functions,
+functions as samples (`p_fn_holm`) and every cell against the reference rank at its cdb
+(the rank of `GRID_REFERENCE`, default `cdb4_rank4`, the pair's current setting; with
+`EVAL_CDBS` set, that cell itself) with a paired Wilcoxon test over functions,
 Holm-corrected (`versus_reference.csv`; marked ▲/▼ in `grid.md`).
 
 ## Layout
 
 ```
 algorithm_translation/
-├── optimizers/      # vendored SubOptimizer base + PSO family, CMA-ES, MadDE, BOBYQA, EDAs, L-BFGS
+├── optimizers/      # vendored SubOptimizer base + PSO, CMA-ES, MadDE, BOBYQA, EDAs, L-BFGS
 ├── suite/           # IOH/BBOB problem loader + train/test splits
 ├── state/           # StateSpec schema + native<->canonical conversion, batching
 ├── models/          # norm, set-equivariant layers, encoder, heads, translator
@@ -464,31 +468,22 @@ algorithm_translation/
 ├── seeding.py       # derive_seed: every random stream from (seed, stream tag, ...)
 ├── train_loop.py    # device resolution + checkpoint io
 ├── rl/              # RL core
-│   ├── env.py       #   TranslationEnv (gymnasium): one switch per episode
+│   ├── episode.py   #   warm-up to the switch point (training and evaluation)
+│   ├── env.py       #   TranslationEnv: one switch per episode
 │   ├── scoring.py   #   SwitchScorer: translated run(s) minus the reward baselines
 │   ├── reward.py    #   scoring one segment (AOCC / endpoint)
-│   ├── policy.py    #   ActorCritic (translator as actor + critic)
-│   ├── normalize.py #   running mean/std (PPO reward/obs normalization)
-│   ├── workers.py   #   process pool for parallel rollouts
-│   ├── ppo/         #   PPO: config / rollout / update / loop
+│   ├── policy.py    #   TranslationPolicy: the translator + its exploration std
 │   └── grpo/        #   GRPO: config / rollout / update / loop
 ├── evaluation/      # evaluating a trained translator (no CLI)
 │   ├── heldout.py   #   one switch per held-out problem (eval + checkpoint eval)
-│   ├── switcher.py  #   random multi-switch schedules (eval-switch)
-│   └── anytime.py   #   budget AOCC, ERT, ranks
+│   └── ert.py       #   Expected Running Time
 ├── analysis/        # figures and tables: `analyze`, behaviour analysis, run comparison
 └── cli/             # console-script entry points + shared CLI/env plumbing
-    ├── common.py    #   shared RL CLI args, env/logger construction, autosave
+    ├── common.py    #   training CLI args, env/logger construction, autosave
     ├── scenario.py  #   lopo/loio train/test split flags + checkpoint split
-    ├── train.py #       `uv run train --ppo|--grpo` <ALG_A> <ALG_B>
-    ├── train_ppo.py #   the PPO trainer (`train --ppo`)
-    ├── train_grpo.py #  the GRPO trainer (`train --grpo`)
-    ├── evaluate.py  #   `uv run eval`         translated vs lossy vs cold hand-off
-    └── evaluate_switcher.py  # `uv run eval-switch`  multi-switch evaluation
-tests/               # round-trip, equivariance/PSD, RL env + PPO + GRPO
+    ├── train.py     #   `uv run train <ALG_A> <ALG_B>`
+    ├── evaluate.py  #   `uv run eval`: translated vs prior vs population vs cold hand-off
+    ├── analyze.py   #   `uv run analyze`: figures and tables
+    └── headroom.py  #   is there a better action than the policy's mean?
+tests/               # round-trip, equivariance/PSD, RL env + GRPO, evaluation
 ```
-
-## Acknowledgements
-
-The optimizer implementations and the BBOB run/switch loop are adapted from the
-companion **DynamicAlgorithmSelection2** project.

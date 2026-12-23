@@ -8,13 +8,21 @@ import argparse
 import numpy as np
 import pytest
 
-from algorithm_translation.cli.scenario import add_scenario_args, split_from_args
+from algorithm_translation.cli.scenario import (
+    add_scenario_args,
+    exclude_train_ids,
+    problem_sets,
+    resolve_test_ids,
+    split_from_args,
+    split_record,
+)
 from algorithm_translation.models.prior import prior_native
 from algorithm_translation.rl.env import TranslationEnv
 from algorithm_translation.suite import IOHSuite, problem_dim
 from algorithm_translation.suite.mixtures import is_mixture, mixture_id
 from algorithm_translation.suite.rubber_ruler import (
     add_rubber_ruler,
+    base_problem,
     is_rubber,
     parse_rubber_id,
     psi_grid,
@@ -82,28 +90,47 @@ def test_can_warp_a_mixture():
     assert np.isfinite(p(x))
 
 
-def test_add_rubber_ruler_wraps_only_bbob_and_is_deterministic():
+def test_add_rubber_ruler_warps_every_problem():
     base = ["bbob_f004_i01_d05", "bbob_f010_i01_d05", mixture_id([4, 10], 0, 5)]
-    a = add_rubber_ruler(base, 0.5, 3)
-    assert a == add_rubber_ruler(base, 0.5, 3)  # deterministic in seed
-    copies = [i for i in a if is_rubber(i)]
-    # fraction 0.5 over the 2 pure-BBOB problems -> 2 copies; the mixture is skipped.
-    assert len(copies) == 2
-    for pid in copies:
-        base_id, _ = parse_rubber_id(pid)
-        assert not is_mixture(base_id) and not is_rubber(base_id)
-    assert add_rubber_ruler(base, 0.0, 3) == base  # fraction 0: unchanged
+    warped = add_rubber_ruler(base)
+    assert warped == add_rubber_ruler(base)
+    assert all(map(is_rubber, warped))
+    assert [base_problem(i) for i in warped] == base
+    assert len({parse_rubber_id(i)[1] for i in warped}) == 3  # each its own warp
 
 
-def test_fraction_is_per_dimension_via_the_cli():
-    args = _train_args("--dims", "5", "10", "--rubber-ruler-fraction", "0.5")
-    train, test = split_from_args(args)
-    assert len(set(train)) == len(train)
-    assert not any(is_rubber(i) for i in test)  # training-only
-    for d in (5, 10):
-        ids = [i for i in train if problem_dim(i) == d]
-        n_rr = sum(map(is_rubber, ids))
-        assert n_rr == len(ids) - n_rr  # one warped copy per BBOB problem
+def test_the_flag_warps_both_sides_or_neither():
+    options = ("--dims", "5", "10", "--mixture-fraction", "0.9")
+    plain = problem_sets(_train_args(*options))
+    warped = problem_sets(_train_args(*options, "--rubber-ruler"))
+    for p, w in zip(plain, warped, strict=True):
+        assert not any(map(is_rubber, p)) and all(map(is_rubber, w))
+        assert [base_problem(i) for i in w] == p
+        # The warp does not change the share of mixtures.
+        assert sum(map(is_mixture, p)) == pytest.approx(0.9 * len(p), abs=2)
+    warps = [{parse_rubber_id(i)[1] for i in w} for w in warped]
+    assert len(warps[0] & warps[1]) < 3  # the sides draw their own (31-bit seeds)
+
+
+def test_eval_follows_the_checkpoint():
+    args = _train_args("--dims", "2", "--mixture-fraction", "0.5", "--rubber-ruler")
+    args.switch_cdb = 1.0
+    train, test = problem_sets(args)
+    record = split_record(args, train, test)
+    p = argparse.ArgumentParser()
+    add_scenario_args(p, for_eval=True)
+    assert resolve_test_ids(p.parse_args([]), record) == test
+    # The same split rebuilt from the flags is augmented the same way.
+    assert resolve_test_ids(p.parse_args(["--scenario", "lopo", "-d", "2"]), record) == test
+    # A checkpoint from before the test side was augmented keeps its stored test set.
+    old = {**record, "test_ids": split_from_args(args)[1]}
+    assert resolve_test_ids(p.parse_args([]), old) == old["test_ids"]
+
+
+def test_a_warped_training_problem_is_not_held_out():
+    split = {"scenario": "lopo", "train_ids": [rubber_id("bbob_f004_i01_d05", 3)]}
+    ids = ["bbob_f004_i01_d05", "bbob_f010_i01_d05"]
+    assert exclude_train_ids(ids, split) == ids[1:]
 
 
 def test_env_scores_a_handoff_on_a_warped_problem():
@@ -117,10 +144,7 @@ def test_env_scores_a_handoff_on_a_warped_problem():
         reward_mode="absolute",
         seed=0,
     )
-    for _ in range(50):
-        obs, _ = env.reset()
-        if env.source_has_full_state():
-            break
-    assert env.source_has_full_state()
-    reward, _ = env.evaluate_action(prior_native("MADDE", obs["native"], "CMAES", obs["target_n"]))
+    obs = env.reset()
+    native = prior_native("MADDE", obs["native"], "CMAES", obs["target_n"])
+    reward = env.evaluate_action(native).reward
     assert np.isfinite(reward) and 0.0 <= reward <= 1.0  # absolute AOCC

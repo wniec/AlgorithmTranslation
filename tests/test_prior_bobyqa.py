@@ -196,13 +196,13 @@ def test_relative_baseline_into_bobyqa_is_the_computed_model():
         build_problem_ids({1, 8}, dims=[5], instances=[1]),
         IOHSuite(),
         fe_multiplier=200,
-        n_individuals=12,
+        n_source=12,
+        n_target=12,
         reward_mode="relative",
         seed=3,
     )
-    obs, _ = env.reset()
-    assert obs["target_algo"] == "BOBYQA"
-    native = env.relative_baseline_native()
+    env.reset()
+    native = env.scorer.relative_baseline_native()
     assert {"grad", "hessian", "radius"} <= set(native)
     assert native["hessian"].shape == (5, 5) and native["radius"] > 0
 
@@ -242,7 +242,7 @@ def test_bobyqa_is_decoded_on_the_population_it_receives():
     gets, so the residual survives its refit (it would project to nothing
     against all 200 points, which determine the whole quadratic), and a zero
     action is exactly the ``relative`` baseline."""
-    from algorithm_translation.rl.policy import ActorCritic
+    from algorithm_translation.models import Translator
     from algorithm_translation.state.canonical import collate, from_canonical
 
     D, N_src, N_tgt = 10, 200, 21
@@ -251,21 +251,23 @@ def test_bobyqa_is_decoded_on_the_population_it_receives():
     src = CanonicalState(
         "MADDE", X[0], F[0], X[0, F[0].argmin()], F[0].min(), {"archive": X[0, :5].clone()}
     )
-    ac = ActorCritic("MADDE", "BOBYQA").double()
+    translator = Translator("MADDE", "BOBYQA").double()
     batch = collate([src])
     ctx = NormContext.from_shared(batch.positions, batch.values)
-    dim = ac.translator.decoders["BOBYQA"].action_dim(D, N_src)
+    dim = translator.decoder.action_dim(D, N_src)
 
-    zero = ac._assemble_native(torch.zeros(1, dim, dtype=X.dtype), "BOBYQA", batch, ctx, N_tgt)
+    def hand_off(coords):
+        out = translator.hand_off(coords, batch, ctx, N_tgt, np.random.default_rng(0), None)
+        return from_canonical(out)
+
+    zero = hand_off(torch.zeros(1, dim, dtype=X.dtype))
     base = prior_native("MADDE", from_canonical(src), "BOBYQA", n_target=N_tgt)
     assert zero["x"].shape == (N_tgt, D)
     for k in ("x", "y", "grad", "hessian", "radius"):
         scale = float(np.abs(base[k]).max())  # float32 path: relative to the size
         assert np.allclose(zero[k], base[k], rtol=1e-5, atol=1e-6 * scale), k
 
-    act = ac._assemble_native(
-        torch.randn(1, dim, generator=g, dtype=X.dtype), "BOBYQA", batch, ctx, N_tgt
-    )
+    act = hand_off(torch.randn(1, dim, generator=g, dtype=X.dtype))
     assert not np.allclose(act["hessian"], zero["hessian"])
     t = lambda d: {k: torch.as_tensor(np.asarray(v)) for k, v in d.items()}  # noqa: E731
     X_t, F_t = torch.as_tensor(act["x"]), torch.as_tensor(act["y"])

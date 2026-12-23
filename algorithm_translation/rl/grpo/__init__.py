@@ -9,39 +9,23 @@ within a group, and the action-independent reward baselines (``noswitch`` /
 ``relative`` / ``coldtarget``) cancel exactly, so they only matter for logging.
 The update is PPO's clipped surrogate over those advantages, with no critic.
 
-Split across ``config`` (``GRPOConfig``, data structures, the advantage),
-``rollout`` (group collection + worker pool), ``update`` and ``loop``
-(``train_grpo``).
+Split across ``config`` (``GRPOConfig``, ``Group``, the advantage), ``rollout``
+(collecting groups, over worker processes), ``update`` and ``loop`` (``train_grpo``).
 """
 
 from __future__ import annotations
 
-from algorithm_translation.rl.grpo.config import (
-    Group,
-    GRPOConfig,
-    GRPOLog,
-    Sample,
-    group_advantages,
-)
-from algorithm_translation.rl.grpo.loop import groups_to_samples, rollout_metrics, train_grpo
-from algorithm_translation.rl.grpo.rollout import (
-    collect_groups,
-    collect_groups_parallel,
-    make_executor,
-)
+from algorithm_translation.rl.grpo.config import Group, GRPOConfig, GRPOLog, group_advantages
+from algorithm_translation.rl.grpo.loop import train_grpo
+from algorithm_translation.rl.grpo.rollout import GroupCollector
 from algorithm_translation.rl.grpo.update import update
 
 __all__ = [
     "GRPOConfig",
     "GRPOLog",
     "Group",
-    "Sample",
-    "collect_groups",
-    "collect_groups_parallel",
+    "GroupCollector",
     "group_advantages",
-    "groups_to_samples",
-    "make_executor",
-    "rollout_metrics",
     "train_grpo",
     "update",
 ]

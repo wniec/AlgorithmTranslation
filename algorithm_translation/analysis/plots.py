@@ -43,11 +43,11 @@ TRAINING_PANELS = [
 EVAL_TITLES = {
     "reward/relative": "AOCC gain over prior",
     "win_rate/aocc_vs_prior": "win rate vs prior (AOCC)",
-    "win_rate/translated_vs_lossy": "win rate vs lossy (final value)",
+    "win_rate/translated_vs_population": "win rate vs population (final value)",
     "log10_prec/translated": "log10 precision, translated",
 }
 REFERENCE = {"reward/relative": 0.0, "win_rate/aocc_vs_prior": 0.5,
-             "win_rate/translated_vs_lossy": 0.5}
+             "win_rate/translated_vs_population": 0.5}
 
 
 def style() -> None:
@@ -273,7 +273,7 @@ def plot_episode_outcomes(df: pd.DataFrame, path: str) -> str | None:
     baseline hand-off, by AOCC."""
     baselines = [
         b
-        for b in ("prior", "lossy", "cold", "source_only", "target_only")
+        for b in ("prior", "population", "cold", "source_only", "target_only")
         if f"aocc_{b}" in df
     ]
     if df.empty or "aocc_translated" not in df or not baselines:
@@ -312,7 +312,7 @@ def plot_episode_precision(df: pd.DataFrame, path: str) -> str | None:
     hand-off; lower is better."""
     handoffs = [
         k
-        for k in ("translated", "prior", "lossy", "cold", "source_only", "target_only")
+        for k in ("translated", "prior", "population", "cold", "source_only", "target_only")
         if f"best_{k}" in df
     ]
     if df.empty or not handoffs or "optimum" not in df or not np.isfinite(df["optimum"]).any():
@@ -347,7 +347,7 @@ def plot_ert(summary: pd.DataFrame, path: str) -> str | None:
     if summary.empty:
         return None
     panels = _panels(summary)
-    names = ("translated", "prior", "lossy", "cold", "source_only", "target_only")
+    names = ("translated", "prior", "population", "cold", "source_only", "target_only")
     runs = [k for k in names if f"ert_{k}" in summary]
     fig, axes = plt.subplots(2, len(panels), figsize=(4.6 * len(panels), 5.4), squeeze=False,
                              sharex=True, sharey="row")

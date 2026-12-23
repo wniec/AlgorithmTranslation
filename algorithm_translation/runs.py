@@ -138,7 +138,7 @@ def shared_handoff(
     target_algo: str | None = None,
     rng: np.random.Generator | None = None,
 ) -> dict:
-    """The lossy default hand-off: only the shared population (positions,
+    """The hand-off of the population alone: only the shared population (positions,
     values, best), dropping every algorithm-specific field. With ``n_target``
     (and the ``target_algo`` it is for), the population is resized like a
     translated hand-off (``resample_population``), filling a larger

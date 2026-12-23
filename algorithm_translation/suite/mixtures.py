@@ -1,13 +1,13 @@
-"""Training-only mixtures of BBOB functions (MA-BBOB, Vermetten et al. 2023).
+"""Mixtures of BBOB functions (MA-BBOB, Vermetten et al. 2023).
 
 A mixture is IOH's ``ManyAffine`` problem: a weighted combination of a few
 BBOB functions (log-scaled and normalized by IOH) sharing one random optimum.
-Mixtures add landscapes *between* the training functions, which is what a
-leave-functions-out test asks the policy to generalize to.
+Mixtures add landscapes *between* the functions.
 
-Only training functions are ever mixed: ``add_mixtures`` draws the components
-from the BBOB functions already in the training ids, and every other function
-gets weight 0. Standard MA-BBOB mixes all 24 functions, which would leak the
+The training and the test set each get their own, in the same proportion
+(``--mixture-fraction``), and never mix with each other: ``add_mixtures`` draws the
+components from the BBOB functions already in the ids it is given, and every other
+function gets weight 0. Standard MA-BBOB mixes all 24 functions, which would leak the
 held-out functions of a ``lopo`` split into training.
 
 A mixture id is self-describing, so a problem rebuilds exactly from its id in
@@ -97,31 +97,34 @@ def mixture_count(n_bbob: int, fraction: float) -> int:
     return round(n_bbob * fraction / (1.0 - fraction))
 
 
-def add_mixtures(train_ids: list[str], fraction: float, seed: int = 0) -> list[str]:
-    """``train_ids`` plus mixtures making up ``fraction`` of the result, per
-    dimension. Each mixture combines 2-4 distinct BBOB functions drawn from the
-    functions that dimension already trains on, so no held-out function enters
-    training. Deterministic in ``seed``."""
+def add_mixtures(
+    problem_ids: list[str], fraction: float, seed: int = 0, first: int = 0
+) -> list[str]:
+    """``problem_ids`` plus mixtures making up ``fraction`` of the result, per
+    dimension. Each mixture combines 2-4 distinct BBOB functions drawn from those
+    ``problem_ids`` has in that dimension. Deterministic in ``seed``; the mixtures are
+    numbered from ``first``, so sets with other numbers share none even when they have
+    the same functions."""
     if fraction <= 0.0:
-        return list(train_ids)
+        return list(problem_ids)
     funcs: dict[int, set[int]] = defaultdict(set)
     count: dict[int, int] = defaultdict(int)
-    for pid in train_ids:
+    for pid in problem_ids:
         m = _BBOB_PATTERN.match(pid)
         if m is None:
             continue  # already a mixture
         funcs[int(m.group(2))].add(int(m.group(1)))
         count[int(m.group(2))] += 1
     rng = np.random.default_rng(seed)
-    out = list(train_ids)
+    out = list(problem_ids)
     for dim in sorted(funcs):
         pool = sorted(funcs[dim])
         if len(pool) < K_MIN:
             raise ValueError(
-                f"mixtures need at least {K_MIN} training functions; D={dim} has {pool}"
+                f"mixtures need at least {K_MIN} functions; D={dim} has {pool}"
             )
         for i in range(mixture_count(count[dim], fraction)):
             k = int(rng.integers(K_MIN, min(K_MAX, len(pool)) + 1))
             chosen = rng.choice(pool, size=k, replace=False)
-            out.append(mixture_id(chosen, i, dim))
+            out.append(mixture_id(chosen, first + i, dim))
     return out

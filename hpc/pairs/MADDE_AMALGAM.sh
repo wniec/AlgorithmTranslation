@@ -9,7 +9,5 @@ set -euo pipefail
 ALGO1=MADDE ALGO2=AMALGAM
 
 PAIR_ARGS=()
-GRPO_PAIR_ARGS=()
-PPO_PAIR_ARGS=()
 
 source "$(dirname "$0")/../pair_runner.sh"

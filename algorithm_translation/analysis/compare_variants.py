@@ -24,9 +24,14 @@ gain over the prior per function, and a paired Wilcoxon test over the functions
 seeds are too few to be the test's samples (3 seeds can never reach p < 0.05), so
 seeds enter as an average, and their spread is reported (``seed_sd``).
 
+A test set with mixtures (``--mixture-fraction``) is reported as two: ``set`` is ``BBOB``
+or ``mixtures``. Mixtures are blends of the same few held-out functions, so they are not
+independent samples of anything: they get means and the optimistic ``p_holm``, but no
+test or interval over functions.
+
 "Where the gain comes from" splits the AOCC gain over a fresh target into the three
-steps that add up to it: handing over the points (lossy - cold), the computed warm
-start (prior - lossy) and learning (translated - prior). All four hand-offs run on the
+steps that add up to it: handing over the points (population - cold), the computed warm
+start (prior - population) and learning (translated - prior). All four hand-offs run on the
 same episode with the same seed. Intervals resample whole functions.
 
 "Switching versus a single optimizer" compares the translated run with the source and
@@ -43,17 +48,17 @@ import numpy as np
 import pandas as pd
 from scipy.stats import wilcoxon
 
-from algorithm_translation.analysis.data import add_references, outcome
+from algorithm_translation.analysis.data import outcome, read_episodes
 from algorithm_translation.cli.analyze import markdown_table
+from algorithm_translation.evaluation.heldout import REFERENCES
 
 DEFAULT_SEED = 42
 # Step -> (hand-off with it, hand-off without it); the steps sum to translated - cold.
 STEPS = {
-    "points": ("lossy", "cold"),
-    "warm_start": ("prior", "lossy"),
+    "points": ("population", "cold"),
+    "warm_start": ("prior", "population"),
     "learning": ("translated", "prior"),
 }
-ALONE = ("source_only", "target_only")
 N_BOOT = 2000
 
 
@@ -63,17 +68,18 @@ def load(paths: list[str]) -> pd.DataFrame:
         stem = Path(path).stem
         m = re.fullmatch(r"(.+)_s(\d+)((?:_.*)?)", stem)
         variant, seed = (m[1] + m[3], int(m[2])) if m else (stem, DEFAULT_SEED)
-        df = add_references(pd.read_csv(path)).assign(variant=variant, train_seed=seed)
+        df = read_episodes(path).assign(variant=variant, train_seed=seed)
         df["pair"] = df["source"] + "->" + df["target"]
         frames.append(df)
     df = pd.concat(frames, ignore_index=True)
+    df["set"] = np.where(df["function"] == "mix", "mixtures", "BBOB")
     df["vs_prior"] = df["aocc_translated"] - df["aocc_prior"]
-    df["vs_lossy"] = df["aocc_translated"] - df["aocc_lossy"]
+    df["vs_population"] = df["aocc_translated"] - df["aocc_population"]
     for step, (with_it, without) in STEPS.items():
         df[step] = df[f"aocc_{with_it}"] - df[f"aocc_{without}"]
-    for k in ALONE:
+    for k in REFERENCES:
         if f"aocc_{k}" not in df:
-            df[f"aocc_{k}"] = np.nan  # an older CSV; see add_references
+            df[f"aocc_{k}"] = np.nan  # an older CSV; see read_episodes
         df[f"vs_{k}"] = df["aocc_translated"] - df[f"aocc_{k}"]
     return df
 
@@ -118,9 +124,9 @@ def versus_reference(df: pd.DataFrame, reference: str) -> pd.DataFrame:
     """Each variant against ``reference`` (a variant name), per pair: the mean over
     functions of the difference in gain over the prior, how many functions it is
     better on, and a paired two-sided Wilcoxon test over the functions both were
-    scored on, Holm-corrected over all rows."""
+    scored on, Holm-corrected over all rows. BBOB problems only."""
     rows = []
-    for pair, g in df.groupby("pair"):
+    for pair, g in df[df["set"] == "BBOB"].groupby("pair"):
         if reference not in set(g["variant"]):
             continue
         ref = function_gains(g[g["variant"] == reference])
@@ -145,33 +151,35 @@ def versus_reference(df: pd.DataFrame, reference: str) -> pd.DataFrame:
 
 
 def holm(p: np.ndarray) -> np.ndarray:
-    """Holm-adjusted p-values."""
-    order = np.argsort(p)
-    scaled = p[order] * np.arange(len(p), 0, -1)
-    out = np.empty(len(p))
+    """Holm-adjusted p-values; NaN (no test) stays NaN and does not count."""
+    out = np.full(len(p), np.nan)
+    order = np.argsort(p)[: np.count_nonzero(~np.isnan(p))]
+    scaled = p[order] * np.arange(len(order), 0, -1)
     out[order] = np.minimum(np.maximum.accumulate(scaled), 1.0)
     return out
 
 
 def summarize(df: pd.DataFrame) -> pd.DataFrame:
     rows = []
-    for (pair, variant), g in df.groupby(["pair", "variant"]):
+    for (pair, variant, problem_set), g in df.groupby(["pair", "variant", "set"]):
+        bbob = problem_set == "BBOB"
         seeds = g.groupby("train_seed")["vs_prior"].mean()
-        problems = g.groupby("problem_id")[["vs_prior", "vs_lossy"]].mean()
+        problems = g.groupby("problem_id")[["vs_prior", "vs_population"]].mean()
         by_fn = function_gains(g)
         rows.append(
             {
                 "pair": pair,
                 "variant": variant,
+                "set": problem_set,
                 "seeds": len(seeds),
                 "problems": len(problems),
                 "gain_vs_prior": problems["vs_prior"].mean(),
                 "seed_sd": seeds.std(ddof=1) if len(seeds) > 1 else np.nan,
                 "seeds_improved": f"{(seeds > 0).sum()}/{len(seeds)}",
-                "functions_improved": f"{(by_fn > 0).sum()}/{len(by_fn)}",
+                "functions_improved": f"{(by_fn > 0).sum()}/{len(by_fn)}" if bbob else "-",
                 "p_holm": p_value(problems["vs_prior"].to_numpy()),
-                "p_fn_holm": p_value_small(by_fn.to_numpy()),
-                "gain_vs_lossy": problems["vs_lossy"].mean(),
+                "p_fn_holm": p_value_small(by_fn.to_numpy()) if bbob else np.nan,
+                "gain_vs_population": problems["vs_population"].mean(),
             }
         )
     out = pd.DataFrame(rows)
@@ -195,12 +203,12 @@ def function_bootstrap(problems: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
 
 
 def gain_sources(df: pd.DataFrame, by: tuple[str, ...] = ()) -> pd.DataFrame:
-    """Each step's AOCC gain with its interval, per pair and variant (and ``by``).
+    """Each step's AOCC gain with its interval, per pair, variant and set (and ``by``).
 
     ``learning_share`` is learning / (warm start + learning), in percent. It is left
     empty unless both are positive, as a share of mixed signs means nothing."""
     cols, rows = list(STEPS), []
-    keys = ["pair", "variant", *by]
+    keys = ["pair", "variant", "set", *by]
     for key, g in df.groupby(keys):
         problems = g.groupby(["function", "problem_id"])[cols].mean()
         mean, ci = problems.mean(), function_bootstrap(problems, cols)
@@ -227,15 +235,16 @@ def gain_sources_table(sources: pd.DataFrame) -> str:
 
 
 def versus_alone(df: pd.DataFrame, by: tuple[str, ...] = ()) -> pd.DataFrame:
-    """The translated run against each optimizer alone, per pair and variant (and
-    ``by``): AOCC gain with its interval over functions, win rate over episodes (ties
+    """The translated run against each optimizer alone, per pair, variant and set
+    (and ``by``): AOCC gain with its interval over functions, win rate over episodes (ties
     count half), and ``beats_both``, the share of problems (averaged over seeds) where
     it beats whichever of the two is better there. NaN where a run is missing."""
     rows = []
-    for key, g in df.groupby(["pair", "variant", *by]):
-        row = dict(zip(["pair", "variant", *by], key, strict=True))
+    keys = ["pair", "variant", "set", *by]
+    for key, g in df.groupby(keys):
+        row = dict(zip(keys, key, strict=True))
         row["aocc_translated"] = g.groupby("problem_id")["aocc_translated"].mean().mean()
-        for k in ALONE:
+        for k in REFERENCES:
             col = f"vs_{k}"
             known = g[g[col].notna()]
             row |= dict.fromkeys((col, f"{col}_lo", f"{col}_hi", f"win_{k}"), np.nan)
@@ -250,20 +259,20 @@ def versus_alone(df: pd.DataFrame, by: tuple[str, ...] = ()) -> pd.DataFrame:
                 f"{col}_hi": ci.loc["hi", col],
                 f"win_{k}": ((won == "win") + 0.5 * (won == "tie")).mean(),
             }
-        both = g[[f"vs_{k}" for k in ALONE]].groupby(g["problem_id"]).mean().dropna()
+        both = g[[f"vs_{k}" for k in REFERENCES]].groupby(g["problem_id"]).mean().dropna()
         row["beats_both"] = (both > 0).all(axis=1).mean() if len(both) else np.nan
         rows.append(row)
     return pd.DataFrame(rows)
 
 
 def versus_alone_table(alone: pd.DataFrame) -> str:
-    ends = [f"vs_{k}_{e}" for k in ALONE for e in ("lo", "hi")]
+    ends = [f"vs_{k}_{e}" for k in REFERENCES for e in ("lo", "hi")]
     out = alone.drop(columns=ends)
 
     def pct(v):
         return "-" if np.isnan(v) else f"{100 * v:.0f}%"
 
-    for k in ALONE:
+    for k in REFERENCES:
         col = f"vs_{k}"
         out[col] = [
             "-"
@@ -296,19 +305,21 @@ def report(
         )
     md += [
         "Gains are AOCC differences; positive means the translation is better. "
-        "`gain_vs_prior` is what learning adds; `gain_vs_lossy` also includes the computed "
-        "prior. Targets without a prior (MadDE, PSO) have the population-only hand-off as "
+        "`gain_vs_prior` is what learning adds; `gain_vs_population` also includes the computed "
+        "prior. Targets without a prior (PSO) have the population-only hand-off as "
         "their prior, so there the two agree. `p_holm` tests the gain over the prior with "
         "each held-out problem as a sample (optimistic: problems of one function are "
-        "related), `p_fn_holm` with each function as a sample.\n",
+        "related), `p_fn_holm` with each function as a sample. `set`: the plain BBOB "
+        "problems and the mixtures of them are scored apart; mixtures blend the same few "
+        "functions, so they have no test or interval over functions.\n",
         markdown_table(summary),
     ]
     if versus_ref is not None and len(versus_ref):
         md += [
             f"## Versus the reference `{reference}`\n",
-            "Difference in gain over the prior, averaged over functions (positive = better "
-            "than the reference), the functions it is better on, and a paired Wilcoxon test "
-            "over those functions, Holm-corrected over all rows.\n",
+            "Difference in gain over the prior, averaged over functions (BBOB problems "
+            "only; positive = better than the reference), the functions it is better on, "
+            "and a paired Wilcoxon test over those functions, Holm-corrected over all rows.\n",
             markdown_table(versus_ref),
         ]
     elif reference:
@@ -320,7 +331,8 @@ def report(
         "over a fresh target. `learning_share` is learning as a share of the last two, "
         "given only when both are positive. A `warm_start` near 0 is expected where the "
         "target computes the same estimate by itself from the points (UMDA, AMaLGaM) or "
-        "has no prior (MadDE, PSO). Intervals over few functions are rough.\n",
+        "has no prior (PSO), and for MadDE, whose prior only copies the points into its "
+        "archive. Intervals over few functions are rough.\n",
         gain_sources_table(gain_sources(df)),
         "By dimension:\n",
         gain_sources_table(gain_sources(df, by=("dim",))),
@@ -351,8 +363,9 @@ def report(
             ("dimension", "dim"),
         ):
             # Average a problem over seeds first, so every problem counts once.
-            by = ["variant", key, "problem_id"]
-            t = g.groupby(by)["vs_prior"].mean().groupby(["variant", key]).mean().unstack("variant")
+            keys = ["set", key] if key != "function" else [key]
+            t = g.groupby(["variant", *keys, "problem_id"])["vs_prior"].mean()
+            t = t.groupby(["variant", *keys]).mean().unstack("variant")
             md += [f"Gain over the prior by {title}:\n", markdown_table(t.reset_index())]
     return "\n".join(md)
 

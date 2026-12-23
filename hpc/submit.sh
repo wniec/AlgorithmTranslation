@@ -1,11 +1,11 @@
 #!/bin/bash
 # Submit hpc/train.slurm with partition/account/mail settings taken from .env.
 #
-#   hpc/submit.sh [sbatch options...] [ALGO1 ALGO2 TRAINER [train options...]]
+#   hpc/submit.sh [sbatch options...] [ALGO1 ALGO2 [train options...]]
 #
 # Options starting with '-' before the positional arguments go to sbatch; options
-# after TRAINER go to `uv run train` and override the defaults in train.slurm, e.g.
-#   hpc/submit.sh --array=1-5 MADDE CMAES grpo --updates 500
+# after ALGO2 go to `uv run train` and override the defaults in train.slurm, e.g.
+#   hpc/submit.sh --array=1-5 MADDE CMAES --updates 500
 # Values already set in the environment override those in .env.
 
 set -euo pipefail

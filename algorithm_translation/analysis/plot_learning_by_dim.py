@@ -65,8 +65,10 @@ def label(pair: str) -> str:
 
 
 def by_dim(csvs: list[str]) -> pd.DataFrame:
-    """Each step's gain and interval per pair and dimension."""
-    return gain_sources(load(csvs), by=("dim",))
+    """Each step's gain and interval per pair and dimension, on the BBOB problems (the
+    interval is over functions, which mixtures do not have)."""
+    table = gain_sources(load(csvs), by=("dim",))
+    return table[table["set"] == "BBOB"]
 
 
 def plot(table: pd.DataFrame, steps: list[str], width: int, height: int) -> go.Figure:

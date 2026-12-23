@@ -1,96 +1,89 @@
-"""The GRPO update: PPO's clipped surrogate with group-relative advantages and
-no critic, over shape-homogeneous minibatches grouped by ``(target_algo, D, N)``."""
+"""The GRPO update: PPO's clipped surrogate with group-relative advantages and no
+critic."""
 
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterator
 
 import torch
+from torch import Tensor
 
-from algorithm_translation.rl.grpo.config import GRPOConfig, Sample
-from algorithm_translation.rl.policy import ActorCritic
+from algorithm_translation.rl.grpo.config import Group, GRPOConfig, group_advantages
+from algorithm_translation.rl.policy import TranslationPolicy
 from algorithm_translation.seeding import Stream, derive_seed
 
 
-def _shape_key(s: Sample):
-    st = s.step.src_state
-    return (s.step.target_algo, st.d, st.n)
+def _evaluate(
+    policy: TranslationPolicy, groups: list[Group], device
+) -> Iterator[tuple[Tensor, Tensor, Tensor]]:
+    """``(log_ratio (S, k), entropy (S,), advantage (S, k))`` of ``groups`` under the
+    current policy, one batch per ``(D, N)``: only equal shapes stack."""
+    by_shape: dict[tuple[int, int], list[Group]] = defaultdict(list)
+    for g in groups:
+        by_shape[g.state.d, g.state.n].append(g)
+    for batch in by_shape.values():
+        log_probs, entropy = policy.log_prob_entropy(
+            [g.state.to(device) for g in batch],
+            torch.stack([g.actions for g in batch]).to(device),
+        )
+        old = torch.stack([g.log_probs for g in batch]).to(device)
+        adv = torch.stack([group_advantages(g.rewards) for g in batch]).to(device)
+        yield log_probs - old, entropy, adv
+
+
+@torch.no_grad()
+def _divergence(policy: TranslationPolicy, groups: list[Group], cfg: GRPOConfig):
+    """``(approx KL(old || new), clipped fraction)`` over all of ``groups``."""
+    log_ratio = torch.cat([lr.flatten() for lr, _, _ in _evaluate(policy, groups, cfg.device)])
+    ratio = log_ratio.exp()
+    kl = ((ratio - 1) - log_ratio).mean()  # the k3 estimator
+    return float(kl), float(((ratio - 1).abs() > cfg.clip).float().mean())
 
 
 def update(
-    ac: ActorCritic, opt, samples: list[Sample], cfg: GRPOConfig, update_idx: int = 0
+    policy: TranslationPolicy, opt, groups: list[Group], cfg: GRPOConfig, update_idx: int = 0
 ) -> dict:
-    device = torch.device(cfg.device)
-    shape_groups: dict[tuple, list[int]] = defaultdict(list)
-    for i, s in enumerate(samples):
-        shape_groups[_shape_key(s)].append(i)
+    """One policy update on freshly collected ``groups``.
 
+    A minibatch is a random set of whole groups of any shapes: gradients accumulate
+    over its ``(D, N)`` batches before the step. (The source's population size can vary
+    with the switch point, as MadDE's does, so batching by shape alone would leave most
+    steps with a single group.)"""
     gen = torch.Generator().manual_seed(derive_seed(cfg.seed, update_idx, Stream.MINIBATCH))
-    params = ac.actor_parameters()
-    sums = defaultdict(float)
-    n_batches = 0
-    # Per-epoch KL / clip fraction, to see which epoch the data stops being
-    # on-policy; `target_kl` stops the update once a minibatch's KL exceeds
-    # 1.5x the target (as in Stable-Baselines3's PPO).
-    epoch_sums = defaultdict(float)
-    epochs_run = 0
-    stop = False
-    for epoch in range(cfg.epochs):
-        if stop:
-            break
-        epoch_batches = 0
-        for (target_algo, _, _), idxs in shape_groups.items():
-            if stop:
-                break
-            order = torch.randperm(len(idxs), generator=gen).tolist()
-            idxs = [idxs[o] for o in order]
-            for start in range(0, len(idxs), cfg.minibatch_size):
-                mb = idxs[start : start + cfg.minibatch_size]
-                states = [samples[i].step.src_state.to(device) for i in mb]
-                actions = torch.stack([samples[i].step.action for i in mb]).to(device)
-                old_logp = torch.tensor(
-                    [samples[i].step.log_prob for i in mb], dtype=torch.float32, device=device
-                )
-                adv = torch.tensor([samples[i].adv for i in mb], dtype=torch.float32, device=device)
-                logp, entropy, _ = ac.log_prob_entropy(states, target_algo, actions)
-                log_ratio = logp - old_logp
-                ratio = log_ratio.exp()
-                with torch.no_grad():
-                    # k3 estimator of KL(old || new), and the clipped fraction,
-                    # both measured before this minibatch's step.
-                    kl = float(((ratio - 1) - log_ratio).mean())
-                    clip_frac = float(((ratio - 1).abs() > cfg.clip).float().mean())
-                if cfg.target_kl is not None and kl > 1.5 * cfg.target_kl:
-                    stop = True
-                    break
-                surr1 = ratio * adv
-                surr2 = torch.clamp(ratio, 1 - cfg.clip, 1 + cfg.clip) * adv
-                policy_loss = -torch.min(surr1, surr2).mean()
-                ent = entropy.mean()
-                loss = policy_loss - cfg.ent_coef * ent
-                opt.zero_grad()
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(params, cfg.max_grad_norm)
-                opt.step()
-                sums["policy_loss"] += float(policy_loss.detach())
-                sums["entropy"] += float(ent.detach())
-                sums["approx_kl"] += kl
-                sums["clip_frac"] += clip_frac
-                n_batches += 1
-                epoch_sums[f"approx_kl/epoch{epoch}"] += kl
-                epoch_sums[f"clip_frac/epoch{epoch}"] += clip_frac
-                epoch_batches += 1
-        epochs_run += epoch_batches > 0
-        for name in ("approx_kl", "clip_frac"):
-            key = f"{name}/epoch{epoch}"
-            if epoch_batches:
-                epoch_sums[key] /= epoch_batches
-            else:
-                epoch_sums.pop(key, None)
+    per_batch = max(1, round(cfg.minibatch_size / cfg.group_size))
+    n_batches = max(1, round(len(groups) / per_batch))
 
-    out = {k: v / max(n_batches, 1) for k, v in sums.items()}
-    out.update(epoch_sums)
-    out["epochs_run"] = epochs_run
-    out["kl_early_stop"] = float(stop)
-    out.update(ac.std_summary())
-    return out
+    out: dict[str, float] = {}
+    policy_loss, mean_entropy, steps = 0.0, 0.0, 0
+    for epoch in range(cfg.epochs):
+        for chunk in torch.randperm(len(groups), generator=gen).tensor_split(n_batches):
+            minibatch = [groups[i] for i in chunk.tolist()]
+            opt.zero_grad()
+            for log_ratio, entropy, adv in _evaluate(policy, minibatch, cfg.device):
+                ratio = log_ratio.exp()
+                clipped = torch.clamp(ratio, 1 - cfg.clip, 1 + cfg.clip)
+                surrogate = -torch.min(ratio * adv, clipped * adv).mean(-1).sum() / len(minibatch)
+                ent = entropy.sum() / len(minibatch)
+                (surrogate - cfg.ent_coef * ent).backward()
+                policy_loss += float(surrogate.detach())
+                mean_entropy += float(ent.detach())
+            torch.nn.utils.clip_grad_norm_(policy.parameters(), cfg.max_grad_norm)
+            opt.step()
+            steps += 1
+        kl, clip_frac = _divergence(policy, groups, cfg)
+        out[f"approx_kl/epoch{epoch}"] = kl
+        out[f"clip_frac/epoch{epoch}"] = clip_frac
+        if cfg.target_kl is not None and kl > 1.5 * cfg.target_kl:
+            break
+    return {
+        **out,
+        "policy_loss": policy_loss / steps,
+        "entropy": mean_entropy / steps,
+        # Of the finished update.
+        "approx_kl": kl,
+        "clip_frac": clip_frac,
+        "epochs_run": epoch + 1,
+        "kl_early_stop": float(epoch + 1 < cfg.epochs),
+        **policy.std_summary(),
+    }

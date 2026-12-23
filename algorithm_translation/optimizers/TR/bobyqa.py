@@ -30,7 +30,7 @@ The model is centred on the best interpolation point, so its centre rides along
 with ``best_x`` and no separate centre field is translated (mirroring how
 CMA-ES's mean rides with the population). Because the surrogate is *refit* from
 the carried population every step, a translated Hessian is a warm-start prior,
-not a hard constraint: a lossy hand-off (population only) still yields a valid,
+not a hard constraint: a population-only hand-off still yields a valid,
 if colder, model.
 """
 

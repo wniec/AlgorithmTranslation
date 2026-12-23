@@ -3,14 +3,14 @@
 import pytest
 import torch
 
-from algorithm_translation.cli.train_grpo import parse_args
+from algorithm_translation.cli.train import parse_args
 from algorithm_translation.models.heads import StateDecoder
 from algorithm_translation.models.norm import NormContext
 from algorithm_translation.models.prior import computed_specific
 from algorithm_translation.models.prior.residual import apply_factor
-from algorithm_translation.rl.policy import ActorCritic
+from algorithm_translation.rl.policy import TranslationPolicy
 from algorithm_translation.state.canonical import CanonicalState
-from algorithm_translation.train_loop import load_translator, translator_meta
+from algorithm_translation.train_loop import load_translator, make_checkpoint
 
 TARGETS = {"CMAES": "sigma_cov", "AMALGAM": "cov"}
 
@@ -79,21 +79,20 @@ def test_options_do_not_change_targets_without_a_covariance():
     for target in ("UMDA", "BOBYQA", "MADDE"):
         a = StateDecoder(target)
         b = StateDecoder(target, cov_residual="reshape", cov_only=True)
-        assert a._layout(5, 12) == b._layout(5, 12)
+        assert a.layout(5, 12) == b.layout(5, 12)
 
 
 def test_checkpoint_keeps_the_options(tmp_path):
-    ac = ActorCritic("MADDE", "CMAES", cov_residual="reshape", cov_only=True)
+    ac = TranslationPolicy("MADDE", "CMAES", cov_residual="reshape", cov_only=True)
     path = tmp_path / "m.pt"
-    meta = translator_meta(ac.translator)
-    torch.save({"state_dict": ac.translator.state_dict(), **meta}, path)
-    pair = load_translator(str(path))
-    assert pair.cov_only and pair.cov_residual == "reshape"
+    torch.save(make_checkpoint(ac, {}), path)
+    translator = load_translator(str(path))
+    assert translator.cov_only and translator.cov_residual == "reshape"
     s = _state()
     ctx = NormContext.from_shared(s.positions, s.values)
     with torch.no_grad():
-        got = pair.translate(s, "CMAES", ctx).specific["sigma_cov"]
-        want = ac.translator.translate(s, "CMAES", ctx).specific["sigma_cov"]
+        got = translator.translate(s, ctx).specific["sigma_cov"]
+        want = ac.translator.translate(s, ctx).specific["sigma_cov"]
     assert torch.equal(got, want)
 
 

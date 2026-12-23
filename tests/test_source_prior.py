@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 import torch
 
-from algorithm_translation.models import NormContext, TranslatorPair
+from algorithm_translation.models import NormContext, Translator
 from algorithm_translation.models.prior import (
     PRIOR_BLEND,
     computed_specific,
@@ -158,10 +158,10 @@ def test_sources_without_covariance_keep_the_point_estimate():
     [("CMAES", "AMALGAM"), ("AMALGAM", "CMAES"), ("CMAES", "UMDA"), ("AMALGAM", "UMDA")],
 )
 def test_zero_action_reproduces_the_source_distribution(source, target):
-    pair = TranslatorPair(source, target).eval()
+    pair = Translator(source, target).eval()
     s = _state(source)
     ctx = _ctx(s)
-    dec = pair.decoders[target]
+    dec = pair.decoder
     built = dec.build_state(torch.zeros(B, dec.action_dim(D, N)), ctx, s)
     prior = computed_specific(target, s, ctx)
     for k in prior:
@@ -190,7 +190,7 @@ def test_cmaes_to_amalgam_carries_the_search_covariance():
     out = prior_native("CMAES", native, "AMALGAM")
     want = native["sigma"] ** 2 * native["cm"]
     np.testing.assert_allclose(out["cov"], want + _am.MIN_VAR * np.eye(5), rtol=1e-6)
-    np.testing.assert_allclose(out["mean"], native["mean"], rtol=1e-6)  # float32 canonical
+    np.testing.assert_allclose(out["mean"], native["mean"], rtol=1e-12)
 
 
 def test_amalgam_to_cmaes_carries_the_search_covariance():
@@ -201,7 +201,7 @@ def test_amalgam_to_cmaes_carries_the_search_covariance():
     tau2 = np.trace(cov) / 5
     want = (1 - SOURCE_BLEND) * cov + SOURCE_BLEND * tau2 * np.eye(5)
     np.testing.assert_allclose(sigma_cov, want, rtol=1e-4, atol=1e-10 * tau2)
-    np.testing.assert_allclose(out["mean"], native["mean"], rtol=1e-6)  # float32 canonical
+    np.testing.assert_allclose(out["mean"], native["mean"], rtol=1e-12)
 
 
 def test_cmaes_to_umda_carries_the_marginal_stds():
@@ -209,4 +209,4 @@ def test_cmaes_to_umda_carries_the_marginal_stds():
     out = prior_native("CMAES", native, "UMDA")
     want = native["sigma"] * np.sqrt(np.diag(native["cm"]))
     np.testing.assert_allclose(out["std"], want, rtol=1e-5)
-    np.testing.assert_allclose(out["mean"], native["mean"], rtol=1e-6)  # float32 canonical
+    np.testing.assert_allclose(out["mean"], native["mean"], rtol=1e-12)

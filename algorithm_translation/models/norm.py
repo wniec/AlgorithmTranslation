@@ -27,10 +27,14 @@ _EPS = 1e-6
 # BBOB lives in [-5, 5]; floor the population scale well above zero so a
 # degenerate (collapsed-to-a-point) population can't make normalized quantities
 # explode. Clip normalized values to a sane band for the same reason — this
-# bounds the encoder inputs and the critic without
-# touching the raw states fed to the optimizers (denormalize is left exact).
+# bounds the encoder inputs without touching the raw states fed to the optimizers
+# (denormalize_field is left exact).
 _SCALE_FLOOR = 1e-2
 _CLIP = 50.0
+
+
+def _network_input(t: Tensor) -> Tensor:
+    return t.clamp(-_CLIP, _CLIP).to(torch.get_default_dtype())
 
 
 @dataclass
@@ -77,6 +81,7 @@ class NormContext:
     # -- field (de)normalization ----------------------------------------- #
 
     def normalize(self, t: Tensor, struct: Struct, position_like: bool) -> Tensor:
+        """A raw (float64) field as a network input: normalized, then float32."""
         if struct is Struct.MATRIX:  # (B, D, D)
             out = t / self.scale.reshape(-1, 1, 1).pow(2)
         elif struct is Struct.SCALAR:  # (B,) e.g. sigma -> log(sigma / scale)
@@ -87,7 +92,7 @@ class NormContext:
             out = (t - self._c(t.dim())) / self._s(t.dim())
         else:  # displacement
             out = t / self._s(t.dim())
-        return out.clamp(-_CLIP, _CLIP)
+        return _network_input(out)
 
     def _derivative_unit(self, order: int, ndim: int) -> Tensor:
         unit = self.val_std / self.scale.pow(order)
@@ -98,30 +103,15 @@ class NormContext:
         derivatives (``DERIVATIVE_ORDER``)."""
         order = DERIVATIVE_ORDER.get(field.name)
         if order is not None:
-            return (t / self._derivative_unit(order, t.dim())).clamp(-_CLIP, _CLIP)
+            return _network_input(t / self._derivative_unit(order, t.dim()))
         if field.name in DIMENSIONLESS:
-            return torch.log(t.clamp_min(_EPS)).clamp(-_CLIP, _CLIP)
+            return _network_input(torch.log(t.clamp_min(_EPS)))
         return self.normalize(t, field.struct, field.name in POSITION_LIKE)
 
     def denormalize_field(self, t: Tensor, field) -> Tensor:
-        """Inverse of ``normalize_field`` (without the clip)."""
-        order = DERIVATIVE_ORDER.get(field.name)
-        if order is not None:
-            return t * self._derivative_unit(order, t.dim())
-        if field.name in DIMENSIONLESS:
-            return torch.exp(t)
-        return self.denormalize(t, field.struct, field.name in POSITION_LIKE)
-
-    def denormalize(self, t: Tensor, struct: Struct, position_like: bool) -> Tensor:
-        if struct is Struct.MATRIX:
-            return t * self.scale.reshape(-1, 1, 1).pow(2)
-        if struct is Struct.SCALAR:
-            return torch.exp(t) * self.scale
-        if struct is Struct.PER_PARTICLE:
-            return t * self.val_std.unsqueeze(-1) + self.val_mean.unsqueeze(-1)
-        if position_like:
-            return t * self._s(t.dim()) + self._c(t.dim())
-        return t * self._s(t.dim())
+        """Raw units of a decoded per-particle field (B, N, D)."""
+        out = t * self._s(t.dim())
+        return out + self._c(t.dim()) if field.name in POSITION_LIKE else out
 
 
 # Position-like canonical fields (centre + scale); everything else is a

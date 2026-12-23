@@ -25,15 +25,24 @@ untrained zero-mean one (the prior itself), with ``--log-std-init`` noise.
 from __future__ import annotations
 
 import argparse
+import multiprocessing as mp
 import os
 import time
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
+import torch
 
 from algorithm_translation.cli import ALGO_CHOICES
 from algorithm_translation.cli.common import add_covariance_args, check_covariance_args
+from algorithm_translation.evaluation.heldout import function_label
+from algorithm_translation.rl.env import TranslationEnv
+from algorithm_translation.rl.policy import TranslationPolicy
+from algorithm_translation.rl.scoring import SwitchScorer
+from algorithm_translation.suite import IOHSuite
+from algorithm_translation.suite.bbob_splits import scenario_split
+from algorithm_translation.train_loop import load_policy
 
 
 def _spearman(a, b) -> float:
@@ -44,75 +53,52 @@ def _spearman(a, b) -> float:
     return float(np.corrcoef(ra, rb)[0, 1])
 
 
-def _build_policy(args):
-    import torch
-
-    from algorithm_translation.rl.policy import ActorCritic
-
-    if args.model is None:
-        return ActorCritic(
-            args.algo_a, args.algo_b, cov_rank=args.cov_rank,
-            cov_residual=args.cov_residual, cov_only=args.cov_only,
-            log_std_init=args.log_std_init, zero_mean_init=True,
-        ).eval()
-    ckpt = torch.load(args.model, map_location="cpu", weights_only=False)
-    ac = ActorCritic(
-        ckpt["algo_a"], ckpt["algo_b"], hidden=ckpt.get("hidden", 64),
-        n_layers=ckpt.get("n_layers", 2), cov_rank=ckpt.get("cov_rank", 4),
-        use_history=ckpt.get("use_history", False),
-        cov_residual=ckpt.get("cov_residual", "widen"), cov_only=ckpt.get("cov_only", False),
-    )
-    sd = ckpt.get("actor_critic_state_dict")
-    if sd is None:  # translator-only checkpoint: mean only, default noise
-        ac.translator.load_state_dict(ckpt["state_dict"])
-    else:  # the critic may have a different input size; it is not used here
-        actor = {k: v for k, v in sd.items() if not k.startswith("critic")}
-        missing, unexpected = ac.load_state_dict(actor, strict=False)
-        bad = [k for k in missing if not k.startswith("critic")] + list(unexpected)
-        if bad:
-            raise SystemExit(f"checkpoint does not match the policy: {bad[:5]}")
-    return ac.eval()
+def _build_policy(args) -> TranslationPolicy:
+    if args.model is not None:
+        return load_policy(args.model)
+    return TranslationPolicy(
+        args.algo_a,
+        args.algo_b,
+        cov_rank=args.cov_rank,
+        cov_residual=args.cov_residual,
+        cov_only=args.cov_only,
+        log_std_init=args.log_std_init,
+        zero_mean_init=True,
+    ).eval()
 
 
 def _probe(payload) -> dict | None:
     """Score one switch state's candidates under two independent seed sets."""
-    import torch
-
-    from algorithm_translation.rl.env import TranslationEnv
-    from algorithm_translation.rl.scoring import SwitchScorer
-    from algorithm_translation.suite import IOHSuite
-
     torch.set_num_threads(1)
     args, pid, state_seed = payload
-    ac = _build_policy(args)
-    if args.std_mult != 1.0:
-        with torch.no_grad():
-            for p in ac.log_std.values():
-                p.add_(float(np.log(args.std_mult)))
-    env = TranslationEnv(
-        args.algo_a, args.algo_b, [pid], IOHSuite(),
-        fe_multiplier=args.fe_multiplier, n_individuals=None,
-        reward_mode=args.reward_mode, switch_cdb=args.switch_cdb,
-        random_start=False, reward_seeds=args.seeds, seed=state_seed,
-    )
-    for _ in range(args.max_tries):
-        obs, _ = env.reset()
-        if env.source_has_full_state():
-            break
-    else:
-        return None
-    torch.manual_seed(state_seed)
+    policy = _build_policy(args)
     with torch.no_grad():
-        mean = ac.act(obs, deterministic=True)
-        cands = [mean, *ac.act_group(obs, args.k)]
-    scorer_a = env._scorer
-    seeds_b = [int(s) + 1_000_003 for s in scorer_a.seeds]
-    scorer_b = SwitchScorer(
-        scorer_a.switch, scorer_a.modes, seeds_b,
-        measure=scorer_a.measure, decades=scorer_a.decades,
+        policy.log_std += float(np.log(args.std_mult))
+    env = TranslationEnv(
+        args.algo_a,
+        args.algo_b,
+        [pid],
+        IOHSuite(),
+        fe_multiplier=args.fe_multiplier,
+        reward_mode=args.reward_mode,
+        switch_cdb=args.switch_cdb,
+        reward_seeds=args.seeds,
+        seed=state_seed,
     )
-    r_a = [scorer_a.score(c.native).reward for c in cands]
-    r_b = [scorer_b.score(c.native).reward for c in cands]
+    obs = next((o for o in (env.reset() for _ in range(args.max_tries)) if o is not None), None)
+    if obs is None:
+        return None
+    natives = [policy.act_mean(obs), *policy.act_group(obs, args.k, state_seed).natives]
+    scorer_a = env.scorer
+    scorer_b = SwitchScorer(
+        scorer_a.switch,
+        scorer_a.modes,
+        [s + 1_000_003 for s in scorer_a.seeds],
+        measure=scorer_a.measure,
+        decades=scorer_a.decades,
+    )
+    r_a = [scorer_a.score(native).reward for native in natives]
+    r_b = [scorer_b.score(native).reward for native in natives]
     return {"problem_id": pid, "r_a": r_a, "r_b": r_b}
 
 
@@ -144,7 +130,7 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("algo_a", choices=ALGO_CHOICES)
     p.add_argument("algo_b", choices=ALGO_CHOICES)
-    p.add_argument("--model", default=None, help="GRPO/PPO checkpoint (default: the prior)")
+    p.add_argument("--model", default=None, help="checkpoint (default: the prior)")
     p.add_argument("--dims", type=int, nargs="+", default=[10])
     p.add_argument("--split", choices=["easy", "hard", "random"], default="easy")
     p.add_argument("--test", action="store_true", help="probe held-out problems instead")
@@ -166,8 +152,6 @@ def parse_args(argv=None):
 
 
 def main(argv=None):
-    from algorithm_translation.suite.bbob_splits import scenario_split
-
     args = parse_args(argv)
     train, test = scenario_split("lopo", args.dims, split=args.split)
     ids = list(test if args.test else train)
@@ -176,25 +160,27 @@ def main(argv=None):
     payloads = [(args, ids[i % len(ids)], args.seed * 100_000 + i) for i in range(args.states)]
     t0 = time.time()
     if args.workers > 1:
-        import multiprocessing as mp
-
         with ProcessPoolExecutor(args.workers, mp_context=mp.get_context("spawn")) as ex:
             rows = [r for r in ex.map(_probe, payloads) if r is not None]
     else:
         rows = [r for r in map(_probe, payloads) if r is not None]
     s = summarize(rows)
-    print(f"\n{len(rows)} states, {args.k} candidates + mean, 2 x {args.seeds} seeds "
-          f"({time.time() - t0:.0f}s)")
+    print(
+        f"\n{len(rows)} states, {args.k} candidates + mean, 2 x {args.seeds} seeds "
+        f"({time.time() - t0:.0f}s)"
+    )
     for k, v in s.items():
         print(f"  {k:24s} {v:+.4f}" if isinstance(v, float) else f"  {k:24s} {v}")
     by_fn = defaultdict(list)
     for r in rows:
-        by_fn[r["problem_id"].split("_")[1]].append(r)
+        by_fn[function_label(r["problem_id"])].append(r)
     print("\n  per function: mean_action_reward / headroom_rescored / rank_corr")
     for f in sorted(by_fn):
         fs = summarize(by_fn[f])
-        print(f"    {f}: {fs['mean_action_reward']:+.4f}  {fs['headroom_rescored']:+.4f}  "
-              f"{fs['rank_corr']:+.2f}  (n={fs['n_states']})")
+        print(
+            f"    {f}: {fs['mean_action_reward']:+.4f}  {fs['headroom_rescored']:+.4f}  "
+            f"{fs['rank_corr']:+.2f}  (n={fs['n_states']})"
+        )
 
 
 if __name__ == "__main__":

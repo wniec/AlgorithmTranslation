@@ -3,9 +3,11 @@ tensor-based ``CanonicalState``.
 
 ``CanonicalState`` is the common currency the neural translator operates on. It
 separates the shared population (positions / values / best) from the
-algorithm-specific fields declared in ``algorithm_translation/state/schema.py``. Tensors are kept
-in *raw* units (no normalization) so the round-trip is lossless; any
-standardization happens inside the model encoder.
+algorithm-specific fields declared in ``algorithm_translation/state/schema.py``. Tensors are
+float64 in *raw* units, so what is handed over is exactly what the source had: in
+float32 a value next to a large objective offset would round past the optimum. The
+model normalizes its inputs and only then drops to its own precision
+(``NormContext.normalize``).
 
 A single state has no batch dimension: ``positions`` is ``(N, D)``,
 ``best_x`` is ``(D,)``, scalars are 0-dim. Batched states (built by ``collate``)
@@ -113,8 +115,7 @@ POOL_X, POOL_Y = "pool_x", "pool_y"
 
 
 def _point_key(x) -> bytes:
-    """Identity of a point as the canonical state stores it (float32)."""
-    return np.asarray(x, dtype=np.float32).tobytes()
+    return np.asarray(x, dtype=np.float64).tobytes()
 
 
 def best_evaluated(x_history, y_history, d: int, k: int) -> tuple[np.ndarray, np.ndarray] | None:
@@ -156,7 +157,7 @@ def new_pool_points(positions, pool) -> tuple[np.ndarray, np.ndarray]:
     return px[new].reshape(-1, px.shape[-1]), py[new]
 
 
-def _as_tensor(x, device, dtype=torch.float32) -> Tensor:
+def _as_tensor(x, device, dtype=torch.float64) -> Tensor:
     if isinstance(x, Tensor):
         return x.to(device=device, dtype=dtype)
     return torch.as_tensor(np.asarray(x), dtype=dtype, device=device)
@@ -182,14 +183,12 @@ def augment_native(opt, dim: int, pool_size: int | None = None) -> dict:
         if v is not None
     }
     native["sigma"] = getattr(opt, "sigma", None)
-    hist = best_history(getattr(opt, "x_history", ()), getattr(opt, "y_history", ()), dim)
+    hist = best_history(opt.x_history, opt.y_history, dim)
     if hist is not None:
         native[HISTORY_X], native[HISTORY_Y] = hist
     x = native.get("x")
     if pool_size is not None and (x is None or pool_size > len(x)):
-        pool = best_evaluated(
-            getattr(opt, "x_history", ()), getattr(opt, "y_history", ()), dim, pool_size
-        )
+        pool = best_evaluated(opt.x_history, opt.y_history, dim, pool_size)
         if pool is not None:
             native[POOL_X], native[POOL_Y] = pool
     native["best_x"] = (
@@ -253,7 +252,7 @@ def to_canonical(algo: str, native: dict, device="cpu") -> CanonicalState:
         specific["archive"] = _resize_point_set(specific["archive"], m_cap, positions)
 
     # A swarm's personal-best values rank its personal bests
-    # (algorithm_translation/models/prior.py).
+    # (``models/prior/cmaes.py``).
     aux: dict[str, Tensor] = {}
     if "pbest_x" in specific and native.get("p_y") is not None:
         pbest_y = _as_tensor(native["p_y"], device).reshape(-1)

@@ -13,7 +13,5 @@ PAIR_ARGS=(
   # the direction (mean shift): more exploration than the core's -1.5.
   --log-std-init -1.0
 )
-GRPO_PAIR_ARGS=()
-PPO_PAIR_ARGS=()
 
 source "$(dirname "$0")/../pair_runner.sh"

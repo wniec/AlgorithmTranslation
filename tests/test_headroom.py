@@ -3,7 +3,7 @@ and scored on B, so pure seed noise shows no headroom."""
 
 import numpy as np
 
-from algorithm_translation.cli.headroom import summarize
+from algorithm_translation.cli.headroom import main, summarize
 
 
 def test_real_headroom_and_ranking_are_detected():
@@ -26,3 +26,9 @@ def test_pure_noise_shows_optimistic_but_not_rescored_headroom():
     assert s["headroom_optimistic"] > 0.05  # winner's curse
     assert abs(s["headroom_rescored"]) < 3 * s["headroom_rescored_se"] + 1e-3
     assert abs(s["rank_corr"]) < 0.05
+
+
+def test_probe_runs_end_to_end(capsys):
+    argv = ["MADDE", "CMAES", "--dims", "2", "--fe-multiplier", "100", "--states", "2"]
+    main([*argv, "--k", "3", "--seeds", "1", "--workers", "1"])
+    assert "headroom_rescored" in capsys.readouterr().out

@@ -10,14 +10,13 @@ from algorithm_translation.analysis.common import (
     COLORS,
     DIVERGING,
     GRID,
-    HANDOFFS,
     INK_PRIMARY,
-    REFERENCES,
     figure,
     hline,
     rgba,
     write,
 )
+from algorithm_translation.evaluation.heldout import HANDOFFS, REFERENCES
 
 
 def _median_band(curves: list[np.ndarray]):

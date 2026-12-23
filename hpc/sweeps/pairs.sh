@@ -2,7 +2,6 @@
 # Submit every runner in hpc/pairs/, passing the same sbatch options to each.
 #
 #   hpc/sweeps/pairs.sh [sbatch options...]       3-fold CV over BBOB functions (--array=1-3)
-#   TRAINER=ppo hpc/sweeps/pairs.sh
 #   hpc/sweeps/pairs.sh --use-history
 #   CV_FOLDS=0 hpc/sweeps/pairs.sh --array=1-3    fixed easy split, three seeds
 #

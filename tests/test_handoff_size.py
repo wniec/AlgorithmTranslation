@@ -1,6 +1,6 @@
 """How many points a hand-off carries: an explicit population size exactly,
 otherwise at most the target's own default population (never synthesized
-points), applied the same way to translated, prior and lossy hand-offs. A
+points), applied the same way to translated, prior and population hand-offs. A
 target population larger than the source's is filled with the source's best
 evaluated points."""
 
@@ -10,7 +10,7 @@ import torch
 from algorithm_translation.models.prior import prior_native
 from algorithm_translation.optimizers.TR import BOBYQA
 from algorithm_translation.rl.env import TranslationEnv
-from algorithm_translation.rl.policy import ActorCritic
+from algorithm_translation.rl.policy import TranslationPolicy
 from algorithm_translation.runs import default_population, handoff_size, shared_handoff
 from algorithm_translation.suite import IOHSuite, build_problem_ids
 
@@ -38,7 +38,7 @@ def test_handoff_size_caps_at_the_default_and_never_upsamples():
     assert handoff_size("BOBYQA", _cfg(10), 10_000, None, {}) is None  # nothing to hand over
 
 
-def test_lossy_handoff_keeps_the_best_points():
+def test_population_handoff_keeps_the_best_points():
     rng = np.random.default_rng(0)
     x, y = rng.normal(size=(50, 3)), rng.normal(size=50)
     native = {"x": x, "y": y, "best_x": x[y.argmin()], "best_y": y.min()}
@@ -58,14 +58,9 @@ def test_madde_to_bobyqa_hands_over_bobyqas_default_population():
         build_problem_ids({1}, dims=[10], instances=[1]),
         IOHSuite(),
         fe_multiplier=300,
-        n_individuals=None,
         seed=0,
     )
-    for _ in range(50):
-        obs, _ = env.reset()
-        if env.source_has_full_state():
-            break
-    assert env.source_has_full_state()
+    obs = env.reset()
     assert len(obs["native"]["x"]) > 21
     assert obs["target_n"] == 21
 
@@ -78,10 +73,8 @@ def test_madde_to_bobyqa_hands_over_bobyqas_default_population():
 
     BOBYQA._setup = spy
     try:
-        ac = ActorCritic("MADDE", "BOBYQA")
-        with torch.no_grad():
-            step = ac.act_group(obs, 1)[0]
-        env.evaluate_action(step.native)
+        ac = TranslationPolicy("MADDE", "BOBYQA")
+        env.evaluate_action(ac.act_group(obs, 1, seed=0).natives[0])
         baseline = prior_native("MADDE", obs["native"], "BOBYQA", obs["target_n"])
         env.evaluate_action(baseline)
     finally:
@@ -95,7 +88,7 @@ def test_madde_to_bobyqa_hands_over_bobyqas_default_population():
 def _state(x, y):
     from algorithm_translation.state.canonical import CanonicalState
 
-    x, y = torch.as_tensor(x, dtype=torch.float32), torch.as_tensor(y, dtype=torch.float32)
+    x, y = torch.as_tensor(x, dtype=torch.float64), torch.as_tensor(y, dtype=torch.float64)
     return CanonicalState("AMALGAM", x, y, x[y.argmin()], y.min(), {})
 
 
@@ -141,31 +134,30 @@ def test_handoff_size_counts_the_pool():
 def test_cmaes_to_amalgam_hands_over_amalgams_population_of_real_points():
     """CMA-ES (lambda = 8 at D=5) into AMaLGaM (default 50 at D=5): the hand-off
     is AMaLGaM's own population, every point one the source evaluated, in the
-    translated, prior and lossy hand-offs alike."""
+    translated, prior and population hand-offs alike."""
     env = TranslationEnv(
         "CMAES",
         "AMALGAM",
         build_problem_ids({1}, dims=[5], instances=[1]),
         IOHSuite(),
         fe_multiplier=300,
-        n_individuals=None,
         seed=0,
     )
-    obs, _ = env.reset()
+    obs = env.reset()
     native = obs["native"]
-    n_amalgam = default_population("AMALGAM", env._cfg, env._max_fe)
+    n_amalgam = default_population("AMALGAM", env.switch.cfg, env.switch.max_fe)
     assert len(native["x"]) < n_amalgam == obs["target_n"]
-    evaluated = {np.asarray(r, np.float32).tobytes() for r in native["pool_x"]}
-    evaluated |= {np.asarray(r, np.float32).tobytes() for r in native["x"]}
+    evaluated = {np.asarray(r).tobytes() for r in native["pool_x"]}
+    evaluated |= {np.asarray(r).tobytes() for r in native["x"]}
 
-    ac = ActorCritic("CMAES", "AMALGAM")
-    with torch.no_grad():
-        translated = ac.act_group(obs, 1)[0].native
+    ac = TranslationPolicy("CMAES", "AMALGAM")
+    translated = ac.act_group(obs, 1, seed=0).natives[0]
     prior = prior_native("CMAES", native, "AMALGAM", obs["target_n"])
-    lossy = shared_handoff(native, obs["target_n"], "AMALGAM")
-    for out in (translated, prior, lossy):
+    population = shared_handoff(native, obs["target_n"], "AMALGAM")
+    for out in (translated, prior, population):
         assert len(out["x"]) == n_amalgam
-        assert all(np.asarray(r, np.float32).tobytes() in evaluated for r in out["x"])
+        assert all(np.asarray(r).tobytes() in evaluated for r in out["x"])
         # The values are the real ones: f1 is the sphere around the optimum.
-        f = env._problem
-        assert np.allclose(out["y"], [f(r) for r in out["x"]], rtol=1e-5)
+        f = env.switch.cfg["fitness_function"]
+        assert np.array_equal(out["y"], [f(r) for r in out["x"]])
+        assert out["best_y"] == native["best_y"]

@@ -17,7 +17,8 @@ same way:
 
 * ``shift`` (D, ``n_shift``): per-coordinate shifts (BOBYQA gradient; CMA-ES
   uses three columns, mean and the evolution paths ``p_c`` / ``p_s``, see
-  ``prior/cmaes.py``; the EDAs two, see ``prior/eda.py``), passed to
+  ``prior/cmaes.py``; the EDAs and MadDE two, see ``prior/eda.py`` and
+  ``prior/madde.py``), passed to
   ``build`` as (B, D) when there is one column, (B, D, n_shift) when there are
   more, and None when ``n_shift`` is 0 (L-BFGS);
 * ``factor`` (D, R): a low-rank term added to the matrix: PSD ``F F^T`` for a
@@ -26,7 +27,8 @@ same way:
   matrix (``uses_factor=False``);
   With ``cov_residual="reshape"`` a covariance is stretched and narrowed instead
   (``prior/residual.py``);
-* ``scalars`` (``n_scalar``,): global log-scale shifts.
+* ``scalars`` (``n_scalar``,): global log-scale shifts; omitted when there are none
+  (MadDE).
 
 A translated state is normally decoded on the source's population and resized
 to the target's afterwards. A prior with ``fit_target_population`` (BOBYQA)
@@ -57,6 +59,7 @@ from algorithm_translation.models.prior.cmaes import (
     prior_distribution,
 )
 from algorithm_translation.models.prior.eda import amalgam_from_action, umda_from_action
+from algorithm_translation.models.prior.madde import madde_from_action
 from algorithm_translation.models.prior.residual import COV_RESIDUALS
 from algorithm_translation.models.prior.source import source_distribution, source_marginals
 from algorithm_translation.state.canonical import (
@@ -104,12 +107,14 @@ PRIORS: dict[str, Prior] = {
     "BOBYQA": Prior(n_scalar=2, build=bobyqa_from_action, fit_target_population=True),
     "UMDA": Prior(n_scalar=1, build=umda_from_action, n_shift=2, uses_factor=False),
     "AMALGAM": Prior(n_scalar=2, build=amalgam_from_action, n_shift=2),
+    "MADDE": Prior(n_scalar=0, build=madde_from_action, n_shift=2, uses_factor=False),
     # L-BFGS shares BOBYQA's model prior, but its action is only the two global
     # log-scales (curvature, step cap): it soon replaces a translated gradient
     # and Hessian with its own measurements, so per-coordinate residuals would
     # barely reach the reward.
     "LBFGS": Prior(n_scalar=2, build=lbfgs_from_action, n_shift=0, uses_factor=False),
 }
+
 
 
 def has_prior(algo: str) -> bool:

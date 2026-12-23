@@ -12,7 +12,5 @@ PAIR_ARGS=(
   # strong prior.
   --log-std-init -2.0
 )
-GRPO_PAIR_ARGS=()
-PPO_PAIR_ARGS=()
 
 source "$(dirname "$0")/../pair_runner.sh"

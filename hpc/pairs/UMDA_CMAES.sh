@@ -12,7 +12,5 @@ PAIR_ARGS=(
   # Keep the core's early switch (--switch-cdb 14): a diagonal UMDA stalls on
   # rotated functions, so switching early is where CMA-ES has the most to add.
 )
-GRPO_PAIR_ARGS=()
-PPO_PAIR_ARGS=()
 
 source "$(dirname "$0")/../pair_runner.sh"

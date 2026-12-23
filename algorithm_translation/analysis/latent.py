@@ -13,12 +13,12 @@ from algorithm_translation.state.canonical import CanonicalState, collate
 from algorithm_translation.suite.rubber_ruler import psi_grid
 
 
-def encode_g(pair, state) -> np.ndarray:
+def encode_g(translator, state) -> np.ndarray:
     """The encoder's global latent vector g (R^H) for a canonical source state."""
     batch = collate([state])
     ctx = NormContext.from_shared(batch.positions, batch.values)
     with torch.no_grad():
-        lat = pair.encode(batch, ctx)
+        lat = translator.encode(batch, ctx)
     return lat.global_vec[0].cpu().numpy()
 
 
@@ -46,25 +46,25 @@ def warp_values(state, seed: int):
     return CanonicalState(
         state.algo,
         state.positions,
-        torch.as_tensor(w(y), dtype=torch.float32),
+        torch.as_tensor(w(y), dtype=state.values.dtype),
         state.best_x,
-        torch.as_tensor(float(w(by)), dtype=torch.float32),
+        torch.as_tensor(float(w(by)), dtype=state.values.dtype),
         state.specific,
         state.aux,
     )
 
 
-def warp_invariance(pair, src_state, target, n_handoff, seg_seed, g0, cond0, warp_seeds):
+def warp_invariance(translator, src_state, n_handoff, seg_seed, g0, cond0, warp_seeds):
     """Median relative change in the latent g, and in the decoded CMA-ES
     condition number, when the source state's value channel is monotonically
     warped. Small = the representation/behaviour ignore the value scale."""
     dg, dcond = [], []
     for s in warp_seeds:
         ws = warp_values(src_state, s)
-        dg.append(np.linalg.norm(encode_g(pair, ws) - g0) / (np.linalg.norm(g0) + 1e-9))
-        if target == "CMAES" and np.isfinite(cond0):
+        dg.append(np.linalg.norm(encode_g(translator, ws) - g0) / (np.linalg.norm(g0) + 1e-9))
+        if translator.algo_b == "CMAES" and np.isfinite(cond0):
             st, _ = translate_with_action(
-                pair, ws, target, n_handoff, np.random.default_rng(seg_seed)
+                translator, ws, n_handoff, np.random.default_rng(seg_seed)
             )
             c = cmaes_geometry(st).get("condition", float("nan"))
             if np.isfinite(c):

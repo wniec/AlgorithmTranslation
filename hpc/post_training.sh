@@ -50,7 +50,10 @@ if [[ -n "${SWEEP}" ]]; then
 fi
 OUT="${OUT:-results/post_training}"
 # Must match training (hpc/train.slurm's --fe-multiplier).
-EVAL_ARGS=(--fe-multiplier 1000 --reps 5)
+# With --mixture-fraction 0.9 a test set holds thousands of problems, more than fits the
+# job's time limit; the cap takes the same random ones for every model of a split.
+# `-- --max-problems 0` evaluates them all.
+EVAL_ARGS=(--fe-multiplier 1000 --reps 5 --max-problems 1500)
 
 sbatch_args=() models=()
 while [[ $# -gt 0 ]]; do
@@ -75,8 +78,8 @@ selected=() todo=()
 for model in ${models[@]+"${models[@]}"}; do
   run="$(basename "${model}" .pt)"
   [[ "${run}" =~ _upd[0-9]+$ ]] && continue   # intermediate checkpoints
-  if [[ ! "${run}" =~ ^[A-Z]+_[A-Z]+_(ppo|grpo)(_|$) ]]; then
-    echo "skip ${model}: not named <A>_<B>_<ppo|grpo>..." >&2; continue
+  if [[ ! "${run}" =~ ^[A-Z]+_[A-Z]+_grpo(_|$) ]]; then
+    echo "skip ${model}: not named <A>_<B>_grpo..." >&2; continue
   fi
   [[ -f "${model}" ]] || { echo "error: no such model: ${model}" >&2; exit 2; }
   selected+=("${model}")

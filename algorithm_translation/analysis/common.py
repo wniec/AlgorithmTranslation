@@ -1,4 +1,4 @@
-"""Shared by the behaviour analysis and its figures: the hand-off names, the
+"""Shared by the behaviour analysis and its figures: the
 post-switch curve grid, and the figure style (palette, layout, output)."""
 
 from __future__ import annotations
@@ -8,12 +8,10 @@ import os
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-HANDOFFS = ("translated", "prior", "lossy", "cold")
-REFERENCES = ("source_only", "target_only")  # one optimizer alone, no switch
 # Figure style. Categorical hues in a fixed order (validated for colour-vision
-# deficiency as adjacent series: translated, prior, lossy, cold), so a hand-off
+# deficiency as adjacent series: translated, prior, population, cold), so a hand-off
 # keeps its colour in every figure.
-COLORS = {"translated": "#257de0", "prior": "#f47230", "lossy": "#00b894", "cold": "#f2a600"}
+COLORS = {"translated": "#257de0", "prior": "#f47230", "population": "#00b894", "cold": "#f2a600"}
 COLORS |= {"source_only": "#7a4fc9", "target_only": "#4a4f57"}  # drawn dashed
 DIVERGING = [[0.0, "#ec4647"], [0.5, "#efefef"], [1.0, "#257de0"]]  # red <- tie -> blue
 ORDINAL_BLUES = ["#84b9f3", "#519ced", "#257de0", "#1b64be", "#0f4a96"]  # light = low

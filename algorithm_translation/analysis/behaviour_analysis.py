@@ -3,8 +3,7 @@
 
 The holistic, post-hoc evaluation the training job does NOT do (`train.slurm`
 only trains and saves; the in-training eval sees ~20 problems). Runs the full
-held-out set (the checkpoint's stored lopo test functions) in the trained
-direction only (env start is deterministic algo_a -> algo_b) and reports:
+held-out set (the checkpoint's stored test problems) and reports:
 
   OUTCOME   -- AOCC-vs-prior / final win rates and precision per hand-off, per
                BBOB function (heldout_metrics), and a function x dimension
@@ -47,7 +46,7 @@ from algorithm_translation.analysis.plot_dynamics import fig_dynamics
 from algorithm_translation.analysis.plot_geometry import fig_geometry
 from algorithm_translation.analysis.plot_latent import fig_latent, latent_report
 from algorithm_translation.analysis.report import ert_report, holistic_tables
-from algorithm_translation.cli import ALGO_CHOICES, make_parser
+from algorithm_translation.cli import ALGO_CHOICES, add_population_args, make_parser
 from algorithm_translation.cli.scenario import add_scenario_args, resolve_test_ids
 from algorithm_translation.train_loop import (
     load_checkpoint_split,
@@ -60,21 +59,19 @@ from algorithm_translation.train_loop import (
 # --------------------------------------------------------------------------- #
 
 
-def parse_args():
+def parse_args(argv=None):
     p = make_parser(description=__doc__)
     p.add_argument("algo_a", choices=ALGO_CHOICES)
     p.add_argument("algo_b", choices=ALGO_CHOICES)
     p.add_argument(
         "--model",
         default=None,
-        help="translator checkpoint (default: models/<A>_<B>_{ppo,grpo}.pt)",
+        help="translator checkpoint (default: models/<A>_<B>_grpo.pt)",
     )
     add_scenario_args(p, for_eval=True)
-    p.add_argument("--fe-multiplier", type=int, default=2000)
-    p.add_argument("--n-individuals", type=int, default=None)
-    p.add_argument("--n-individuals-a", type=int, default=None)
-    p.add_argument("--n-individuals-b", type=int, default=None)
-    p.add_argument("--max-problems", type=int, default=0, help="cap problems per direction (0=all)")
+    p.add_argument("--fe-multiplier", type=int, default=1000)
+    add_population_args(p)
+    p.add_argument("--max-problems", type=int, default=0, help="cap problems (0=all)")
     p.add_argument("--eval-reps", type=int, default=1)
     p.add_argument(
         "--switch-cdb",
@@ -98,15 +95,15 @@ def parse_args():
         help="training problems sampled to build the latent reference "
         "manifold for the OOD-distance analysis (0 disables)",
     )
-    return p.parse_args()
+    return p.parse_args(argv)
 
 
 def main():
     args = parse_args()
     os.makedirs(args.out_dir, exist_ok=True)
     model = resolve_model_path(args.model, args.algo_a, args.algo_b)
-    pair = load_translator(model, device=args.device)
-    print(f"loaded {pair.algo_a}<->{pair.algo_b} from {model}")
+    translator = load_translator(model, device=args.device)
+    print(f"loaded {translator.algo_a}->{translator.algo_b} from {model}")
 
     ckpt_split = load_checkpoint_split(model)
     test_ids = resolve_test_ids(args, ckpt_split)
@@ -115,26 +112,18 @@ def main():
         switch_cdb = float((ckpt_split or {}).get("switch_cdb") or 1.0)
     print(f"[split] {len(test_ids)} held-out problems; switch_cdb={switch_cdb}")
 
-    directions = [(args.algo_a, args.algo_b)]
-
-    df, trajs = collect(pair, args, test_ids, directions, switch_cdb)
+    df, trajs = collect(translator, args, test_ids, switch_cdb)
     if df.empty:
         print("no evaluable episodes")
         return
 
-    # Latent reference manifold from a sample of TRAINING problems (the trained
-    # direction), for the OOD-distance analysis.
+    # Latent reference manifold from a sample of TRAINING problems, for the
+    # OOD-distance analysis.
     g_train = np.empty((0, 0))
     if args.train_latent_n and ckpt_split and ckpt_split.get("train_ids"):
         print("building training-latent reference manifold...")
         g_train = collect_train_latents(
-            pair,
-            args,
-            ckpt_split["train_ids"],
-            switch_cdb,
-            args.algo_a,
-            args.algo_b,
-            args.train_latent_n,
+            translator, args, ckpt_split["train_ids"], switch_cdb, args.train_latent_n
         )
 
     ert = ert_summary(df.assign(label=""))

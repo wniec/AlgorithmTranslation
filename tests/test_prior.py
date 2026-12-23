@@ -9,7 +9,7 @@ import torch
 from algorithm_translation.models.heads import StateDecoder
 from algorithm_translation.models.norm import NormContext
 from algorithm_translation.models.prior import PRIOR_BLEND, cmaes_specific, prior_distribution
-from algorithm_translation.models.translator import TranslatorPair
+from algorithm_translation.models.translator import Translator
 from algorithm_translation.rl.env import TranslationEnv
 from algorithm_translation.state.canonical import (
     CanonicalState,
@@ -128,9 +128,9 @@ def test_zero_action_reproduces_prior_exactly():
 
 def test_untrained_translation_starts_near_prior():
     s = _swarm()
-    pair = TranslatorPair("PSO", "CMAES").eval()
+    pair = Translator("PSO", "CMAES").eval()
     with torch.no_grad():
-        out = pair.translate(s, "CMAES", _ctx(s)).specific
+        out = pair.translate(s, _ctx(s)).specific
     prior = cmaes_specific(s, _ctx(s))
     tau = torch.diagonal(prior["sigma_cov"], dim1=-2, dim2=-1).mean(-1).sqrt()
     assert ((out["mean"] - prior["mean"]).norm(dim=-1) < tau).all()
@@ -182,7 +182,8 @@ def _env(**kw):
         build_problem_ids({1, 8}, dims=[5], instances=[1]),
         IOHSuite(),
         fe_multiplier=200,
-        n_individuals=12,
+        n_source=12,
+        n_target=12,
         reward_mode="relative",
         **kw,
     )
@@ -190,38 +191,37 @@ def _env(**kw):
 
 def test_baseline_into_cmaes_is_computed_not_a_restart():
     env = _env(seed=3)
-    obs, _ = env.reset()
-    native = env.relative_baseline_native()
+    obs = env.reset()
+    native = env.scorer.relative_baseline_native()
     n = obs["native"]
     m, _c = _expected(n["p_x"], n["p_y"], 4)
     assert np.allclose(native["mean"], m, atol=1e-5)
     assert native["sigma"] > 0 and native["cm"].shape == (5, 5)
 
 
-def test_baseline_into_pso_stays_the_lossy_default():
+def test_baseline_into_pso_is_the_population_alone():
     env = TranslationEnv(
         "CMAES",
         "PSO",
         build_problem_ids({1, 8}, dims=[5], instances=[1]),
         IOHSuite(),
         fe_multiplier=200,
-        n_individuals=12,
+        n_source=12,
+        n_target=12,
         reward_mode="relative",
         seed=3,
     )
-    obs, _ = env.reset()
-    assert obs["target_algo"] == "PSO"
-    assert set(env.relative_baseline_native()) == {"x", "y", "best_x", "best_y"}
+    env.reset()
+    assert set(env.scorer.relative_baseline_native()) == {"x", "y", "best_x", "best_y"}
 
 
 def test_deviating_from_the_baseline_changes_the_reward():
     """A much worse hand-off (step size blown up) must score below the baseline."""
     env = _env(seed=3)
     env.reset()
-    bad = dict(env.relative_baseline_native())
+    bad = dict(env.scorer.relative_baseline_native())
     bad["sigma"] = bad["sigma"] * 1e3
-    _obs, r, *_ = env.step(bad)
-    assert r < 0
+    assert env.evaluate_action(bad).reward < 0
 
 
 def test_evolution_paths_are_decoded_in_cmaes_units():

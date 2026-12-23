@@ -11,7 +11,8 @@ Vendored from DynamicAlgorithmSelection2 (das/env/ioh_suite.py).
 
 Problem IDs follow the format ``bbob_f{fid:03d}_i{iid:02d}_d{dim:02d}``, or
 ``mabbob_f..._s..._d..`` for a training mixture of BBOB functions
-(``suite/mixtures.py``).
+(``suite/mixtures.py``), either optionally warped (``rr<seed>__<id>``,
+``suite/rubber_ruler.py``). Every problem knows its optimum.
 """
 
 from __future__ import annotations

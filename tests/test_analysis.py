@@ -72,7 +72,8 @@ def test_load_run_prefers_jsonl_and_falls_back_to_checkpoints(tmp_path):
     run = load_run(str(old / "o.pt"))
     assert run.history.empty
     rs = run_summary([run])
-    assert rs.loc[0, "best update"] == 20 and rs.loc[0, "checkpoints"] == 2
+    assert rs.loc[0, "last reward/relative"] == 0.04 and rs.loc[0, "checkpoints"] == 2
+    assert not any(c.startswith("best") for c in rs)  # no pick by held-out score
 
     with pytest.raises(FileNotFoundError):
         load_run(str(tmp_path / "missing.pt"))
@@ -83,9 +84,9 @@ def _episodes(path, diffs_by_problem):
     for pid, diffs in diffs_by_problem.items():
         for d in diffs:
             rows.append({"source": "A", "target": "B", "problem_id": pid, "function": pid[5:8],
-                         "aocc_translated": 0.5 + d, "aocc_prior": 0.5, "aocc_lossy": 0.4,
+                         "aocc_translated": 0.5 + d, "aocc_prior": 0.5, "aocc_population": 0.4,
                          "aocc_cold": 0.3, "best_translated": 1.0, "best_prior": 1.0,
-                         "best_lossy": 1.0, "best_cold": 1.0, "optimum": 0.0})
+                         "best_population": 1.0, "best_cold": 1.0, "optimum": 0.0})
     pd.DataFrame(rows).to_csv(path, index=False)
 
 
@@ -109,6 +110,22 @@ def _ert_rows(function, dim, translated, prior):
          "fe_prior_1e-03": p * dim}
         for t, p in zip(translated, prior, strict=True)
     ]
+
+
+def test_older_files_use_the_current_hand_off_name(tmp_path):
+    """``population`` used to be called ``lossy``."""
+    path = tmp_path / "e.csv"
+    _episodes(path, {"bbob_f02_1": [0.1]})
+    pd.read_csv(path).rename(columns=lambda c: c.replace("population", "lossy")).to_csv(
+        path, index=False
+    )
+    df = load_episodes([str(path)])
+    assert {"aocc_population", "best_population"} <= set(df)
+
+    rec = {"update": 1, "eval/A_to_B/win_rate/translated_vs_lossy": 0.5}
+    (tmp_path / "m.metrics.jsonl").write_text(json.dumps(rec))
+    metrics = set(load_run(str(tmp_path / "m.pt")).evals["metric"])
+    assert metrics == {"win_rate/translated_vs_population"}
 
 
 def test_ert_charges_failed_runs_and_averages_speedup_over_cells():
@@ -146,7 +163,7 @@ def test_cli_writes_ert_and_accepts_older_csvs_beside_it(tmp_path):
     for path in (new, old):
         _episodes(path, {"bbob_f02_1": [0.1, 0.05]})
     df = pd.read_csv(new).assign(dim=2, max_fe=200, switch_fe=20)
-    for k, fe in (("translated", 40.0), ("prior", np.inf), ("lossy", 80.0), ("cold", 100.0)):
+    for k, fe in (("translated", 40.0), ("prior", np.inf), ("population", 80.0), ("cold", 100.0)):
         df[f"fe_{k}_1e-03"] = fe
     df.to_csv(new, index=False)
     out = tmp_path / "out"
@@ -201,21 +218,22 @@ def test_behaviour_episode_matches_the_evaluation():
 
     pytest.importorskip("plotly")
     from algorithm_translation.analysis.episode import run_episode
-    from algorithm_translation.evaluation.heldout import evaluate_problem
-    from algorithm_translation.models.translator import TranslatorPair
+    from algorithm_translation.evaluation.heldout import play_episode
+    from algorithm_translation.models import Translator
     from algorithm_translation.suite import IOHSuite
 
     torch.manual_seed(0)
-    pair = TranslatorPair("PSO", "CMAES").eval()
-    kw = {"fe_multiplier": 200, "seed": 0, "problem_idx": 0, "switch_cdb": 1.0}
-    pid, suite = "bbob_f010_i01_d03", IOHSuite()
-    ev = evaluate_problem(
-        pair, "PSO", "CMAES", pid, suite,
-        n_individuals=6, n_individuals_target=12, references=True, **kw,
-    )  # fmt: skip
-    row, traj = run_episode(
-        pair, "PSO", "CMAES", pid, suite, n_src=6, n_tgt=12, seed_rep=0, **kw
-    )
-    for k in (k for k in ev if k.startswith(("aocc_", "best_"))):
-        assert row[k] == pytest.approx(ev[k], abs=1e-9), k
-    assert set(traj["curves"]) >= {"source_only", "target_only"}
+    translator = Translator("PSO", "CMAES").eval()
+    options = {
+        "fe_multiplier": 200,
+        "n_source": 6,
+        "n_target": 12,
+        "seed": 0,
+        "problem_idx": 0,
+        "source_only": True,
+    }
+    problem = "bbob_f010_i01_d03", IOHSuite()
+    expected = play_episode(translator, *problem, **options).row
+    row, traj = run_episode(translator, *problem, **options)
+    assert {k: row[k] for k in expected} == expected
+    assert set(traj["curves"]) >= {"translated", "source_only", "target_only"}

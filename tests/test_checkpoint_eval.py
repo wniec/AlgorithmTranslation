@@ -1,11 +1,11 @@
 """The autosave evaluation scores the held-out split and, with
---eval-train-problems, the pure BBOB training problems as ``eval_train/*``."""
+--eval-train-problems, training problems as ``eval_train/*``."""
 
 import torch
 
 from algorithm_translation.cli.common import Checkpointer, build_split
-from algorithm_translation.cli.train_grpo import parse_args
-from algorithm_translation.rl.policy import ActorCritic
+from algorithm_translation.cli.train import parse_args
+from algorithm_translation.rl.policy import TranslationPolicy
 
 
 class _Log:
@@ -37,18 +37,18 @@ def test_checkpoint_scores_held_out_and_held_in(tmp_path):
             "1",
             "--mixture-fraction",
             "0.5",
-        ],
-        "train",
+            "--rubber-ruler",
+        ]
     )
     train_ids, test_ids = build_split(args)
-    ac = ActorCritic("PSO", "CMAES", hidden=16, n_layers=1)
+    policy = TranslationPolicy("PSO", "CMAES", hidden=16, n_layers=1)
     log = _Log()
     out = str(tmp_path / "m.pt")
-    ckpt = Checkpointer(
-        args, out, lambda _l=None: {"w": 1}, ac.translator, test_ids, log, train_ids=train_ids
-    )
-    assert ckpt.train_ids and not any(i.startswith("mabbob") for i in ckpt.train_ids)
-    ckpt(0, None)
+    ckpt = Checkpointer(args, out, lambda: {"w": 1}, policy.translator, train_ids, test_ids, log)
+    # Both sides are augmented alike, and scored as they are.
+    assert all(i.startswith("rr") for i in train_ids + test_ids)
+    assert ckpt.train_ids == train_ids and ckpt.test_ids == test_ids
+    ckpt(0)
     for scope in ("eval", "eval_train"):
         key = f"{scope}/PSO_to_CMAES/reward/relative"
         assert key in log.logged, sorted(log.logged)

@@ -10,7 +10,7 @@ from algorithm_translation.models.encoder import StateEncoder
 from algorithm_translation.models.norm import NormContext
 from algorithm_translation.rl.env import TranslationEnv
 from algorithm_translation.rl.grpo import GRPOConfig, train_grpo
-from algorithm_translation.rl.policy import ActorCritic
+from algorithm_translation.rl.policy import TranslationPolicy
 from algorithm_translation.runs import make_optimizer, problem_cfg
 from algorithm_translation.state.canonical import (
     HISTORY_X,
@@ -23,7 +23,7 @@ from algorithm_translation.state.canonical import (
     to_canonical,
 )
 from algorithm_translation.suite import IOHSuite, build_problem_ids
-from algorithm_translation.train_loop import load_translator, translator_meta
+from algorithm_translation.train_loop import load_translator, make_checkpoint
 
 
 def test_best_history_keeps_the_best_points_and_cycles_to_size():
@@ -88,19 +88,19 @@ def test_encoder_reads_history_only_when_enabled():
 
 
 def test_checkpoint_keeps_the_option(tmp_path):
-    ac = ActorCritic("PSO", "CMAES", hidden=32, n_layers=1, use_history=True)
+    ac = TranslationPolicy("PSO", "CMAES", hidden=32, n_layers=1, use_history=True)
     path = tmp_path / "m.pt"
-    torch.save({"state_dict": ac.translator.state_dict(), **translator_meta(ac.translator)}, path)
-    pair = load_translator(str(path))
-    assert pair.use_history and pair.encoders["PSO"].use_history
+    torch.save(make_checkpoint(ac, {}), path)
+    translator = load_translator(str(path))
+    assert translator.use_history and translator.encoder.use_history
 
 
 def test_training_with_history_runs():
     pids = build_problem_ids({1, 2}, dims=[2], instances=[1])
     env = TranslationEnv(
-        "PSO", "CMAES", pids, IOHSuite(), fe_multiplier=200, n_individuals=12, seed=0
+        "PSO", "CMAES", pids, IOHSuite(), fe_multiplier=200, n_source=12, n_target=12, seed=0
     )
-    ac = ActorCritic("PSO", "CMAES", hidden=32, n_layers=1, use_history=True)
+    ac = TranslationPolicy("PSO", "CMAES", hidden=32, n_layers=1, use_history=True)
     cfg = GRPOConfig(
         updates=1, groups_per_update=2, group_size=3, epochs=1, minibatch_size=8, log_every=0
     )

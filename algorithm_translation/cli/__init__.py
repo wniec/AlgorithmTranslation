@@ -1,8 +1,6 @@
-"""Command-line entry points, exposed as console scripts (see
-``[project.scripts]`` in pyproject.toml): ``train --ppo`` / ``train --grpo`` for
-the PPO and GRPO trainers, ``eval`` / ``eval-switch`` for the two evaluators. Each module
-defines a ``main()`` the script wraps; shared CLI/env plumbing lives in
-``algorithm_translation.cli.common``.
+"""Command-line entry points, exposed as console scripts (see ``[project.scripts]`` in
+pyproject.toml): ``train``, ``eval`` and ``analyze``. Each module defines a ``main()`` the
+script wraps; shared CLI/env plumbing lives in ``algorithm_translation.cli.common``.
 """
 
 import argparse
@@ -29,11 +27,21 @@ def make_parser(**kwargs) -> argparse.ArgumentParser:
     return parser
 
 
-def population_sizes(args) -> dict[str, int | None]:
-    """``{algo: population size}`` from ``--n-individuals`` and its per-algo
-    overrides ``--n-individuals-a/-b`` (None = the algorithm's own default)."""
+def add_population_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--n-individuals",
+        type=int,
+        default=None,
+        help="population size of both algorithms; omit to let each use its own default",
+    )
+    p.add_argument("--n-individuals-a", type=int, default=None, help="override it for algo_a")
+    p.add_argument("--n-individuals-b", type=int, default=None, help="override it for algo_b")
+
+
+def population_sizes(args) -> tuple[int | None, int | None]:
+    """The source's and the target's population size (``add_population_args``)."""
 
     def pick(override):
         return override if override is not None else args.n_individuals
 
-    return {args.algo_a: pick(args.n_individuals_a), args.algo_b: pick(args.n_individuals_b)}
+    return pick(args.n_individuals_a), pick(args.n_individuals_b)

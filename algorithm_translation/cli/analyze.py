@@ -153,8 +153,7 @@ def main(argv=None) -> None:
         rs = run_summary(runs, tail=args.smooth)
         rs.to_csv(os.path.join(args.out_dir, "runs.csv"), index=False)
         md += ["## Training runs\n",
-               "`last`: the final checkpoint; `best`: the checkpoint with the highest "
-               "reward/relative (picked on the same problems, so optimistic). "
+               "`last`: the final checkpoint, the one to report. "
                f"Training return: mean over the last {args.smooth} updates and the peak "
                f"of its {args.smooth}-update rolling mean.\n",
                markdown_table(rs)]

@@ -5,7 +5,7 @@
     uv run python -m algorithm_translation.analysis.plot_switch_points --omega 1 4 14 \\
         --dims 2 20 --fe-multiplier 1000 --out paper/switch_points.pdf
 
-The switch point is drawn as (``optimizers.base.sample_switch_points``)
+The switch point is drawn as (``optimizers.base.sample_switch_point``)
 
     ln t_s = ln t_min + w L,   L = ln(T / t_min),   w = (omega^u - 1) / (omega - 1),
     u ~ U(0, 1),
@@ -14,7 +14,7 @@ so ``w`` in [0, 1] has the density ``(omega - 1) / ((1 + (omega - 1) w) ln omega
 (uniform for omega = 1), and the median switch point is
 ``t_min (T / t_min)^(1 / (1 + sqrt(omega)))``. One panel per dimension; the x axis is
 ``t_s / T`` on a log scale, the y axis its density per decade, so omega = 1 is flat.
-``t_min`` is computed as in ``rl.env.sample_episode_start``. The sampler also rounds
+``t_min`` is computed as in ``rl.episode.sample_episode_start``. The sampler also rounds
 ``t_s`` down to an integer and caps it at ``T - pop``; both are left out here.
 """
 
@@ -29,7 +29,7 @@ from algorithm_translation.analysis import plots
 
 
 def t_min(dim: int, max_fe: int, pop: int) -> int:
-    """The earliest switch point, as ``rl.env.sample_episode_start`` sets it: the random
+    """The earliest switch point, as ``rl.episode.sample_episode_start`` sets it: the random
     points (``2D + 8``) plus room for two populations of the source."""
     n_probe = min(2 * dim + 8, max(max_fe // 4, dim + 1))
     fe_min = min(n_probe + 2 * pop, max(max_fe - pop, n_probe + pop))

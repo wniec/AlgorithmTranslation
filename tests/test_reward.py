@@ -1,7 +1,7 @@
 """Unit tests for the pure per-segment reward scoring in ``algorithm_translation.rl.reward``.
 
 These exercise the AOCC / endpoint math directly (bounds, monotonicity, the
-floor clamp, the empty-history and no-optimum fallbacks) rather than through the
+floor clamp, short histories) rather than through the
 env, so the scoring contract is pinned independently of the optimizer runs.
 """
 
@@ -17,6 +17,7 @@ from algorithm_translation.rl.reward import (
     scaled_improvement,
     segment_aocc,
 )
+from tests.conftest import run_one
 
 
 def test_scaled_improvement_bounds():
@@ -34,10 +35,30 @@ def test_log_scale_zero_and_monotonic():
     assert math.isclose(_log_scale(1.0), math.log(1 + 1 / _REWARD_EPS), rel_tol=1e-6)
 
 
-def test_aocc_none_on_empty_history():
-    assert segment_aocc(None, prev_best=10.0, optimum=0.0, decades=4.0) is None
-    assert segment_aocc([], prev_best=10.0, optimum=0.0, decades=4.0) is None
-    assert segment_aocc(np.array([]), prev_best=10.0, optimum=0.0, decades=4.0) is None
+def test_aocc_of_a_run_without_evaluations_is_zero():
+    assert segment_aocc([], prev_best=10.0, optimum=0.0, decades=4.0) == 0.0
+
+
+def test_aocc_after_the_history_ended_keeps_the_final_best():
+    y = np.array([5.0, 1.0, 3.0])
+    v = segment_aocc(y, prev_best=10.0, optimum=0.0, decades=4.0, skip=3)
+    assert math.isclose(v, 0.25, rel_tol=1e-9)  # one decade below the gap at the switch
+    worse = segment_aocc(np.array([20.0]), prev_best=10.0, optimum=0.0, decades=4.0, skip=5)
+    assert worse == 0.0
+
+
+def test_aocc_resolves_gaps_below_float32():
+    """A gap of 1e-6 around an optimum of -1000 vanishes in float32."""
+    y = np.array([-1000.0 + 1e-6] * 10)
+    v = segment_aocc(y, prev_best=-1000.0 + 1e-4, optimum=-1000.0, decades=4.0)
+    assert math.isclose(v, 0.5, abs_tol=1e-5)
+
+
+def test_optimizers_record_float64_values():
+    opt, _ = run_one("PSO", target_fe=200)
+    history = np.asarray(opt.y_history)
+    assert history.dtype == np.float64
+    assert history.min() == opt.best_so_far_y
 
 
 def test_aocc_bounded_in_unit_interval():
@@ -69,52 +90,10 @@ def test_aocc_zero_when_never_below_incumbent():
     assert segment_aocc(np.array([20.0] * 10), prev_best=10.0, optimum=0.0, decades=4.0) == 0.0
 
 
-def test_run_term_aocc_path_uses_history():
-    v = run_term(
-        {"y_history": np.array([1.0] * 50)},
-        prev_best=10.0,
-        rng_range=999.0,  # ignored on the aocc path
-        measure="aocc",
-        optimum=0.0,
-        decades=4.0,
-    )
-    assert math.isclose(v, 0.25, rel_tol=1e-9)
-
-
-def test_run_term_falls_back_to_endpoint_without_optimum():
-    # optimum is None (suite doesn't expose it) -> endpoint measure.
-    got = run_term(
-        {"best_so_far_y": 5.0},
-        prev_best=10.0,
-        rng_range=10.0,
-        measure="aocc",
-        optimum=None,
-        decades=4.0,
-    )
-    assert math.isclose(got, log_scaled_improvement(10.0, 5.0, 10.0), rel_tol=1e-9)
-
-
-def test_run_term_falls_back_to_endpoint_without_history():
-    # optimum known but no history -> endpoint measure.
-    got = run_term(
-        {"best_so_far_y": 5.0},
-        prev_best=10.0,
-        rng_range=10.0,
-        measure="aocc",
-        optimum=0.0,
-        decades=4.0,
-    )
-    assert math.isclose(got, log_scaled_improvement(10.0, 5.0, 10.0), rel_tol=1e-9)
-
-
-def test_run_term_endpoint_measure_ignores_history():
-    # Even with a history present, measure='endpoint' scores only the boundary.
-    got = run_term(
-        {"best_so_far_y": 5.0, "y_history": np.array([1.0] * 50)},
-        prev_best=10.0,
-        rng_range=10.0,
-        measure="endpoint",
-        optimum=0.0,
-        decades=4.0,
-    )
-    assert math.isclose(got, log_scaled_improvement(10.0, 5.0, 10.0), rel_tol=1e-9)
+def test_run_term_measures():
+    result = {"best_so_far_y": 5.0, "y_history": np.array([1.0] * 50)}
+    aocc = run_term(result, 10.0, 0.0, measure="aocc", decades=4.0)
+    assert math.isclose(aocc, 0.25, rel_tol=1e-9)
+    # The endpoint measure looks only at the final best, scaled by the gap at the switch.
+    endpoint = run_term(result, 10.0, 0.0, measure="endpoint", decades=4.0)
+    assert math.isclose(endpoint, log_scaled_improvement(10.0, 5.0, 10.0), rel_tol=1e-9)

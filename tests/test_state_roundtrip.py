@@ -41,7 +41,7 @@ def test_roundtrip_identity(algo, pso_native, cmaes_native):
     assert np.allclose(state.positions.numpy(), state2.positions.numpy(), atol=1e-5)
     assert np.allclose(state.best_x.numpy(), state2.best_x.numpy(), atol=1e-5)
     # Specific fields preserved.
-    for name in get_spec(algo).field_names:
+    for name in state.specific:
         a = state.specific[name].numpy()
         b = state2.specific[name].numpy()
         assert np.allclose(a, b, atol=1e-5), f"{algo}.{name} not preserved"

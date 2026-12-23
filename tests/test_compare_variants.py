@@ -13,8 +13,8 @@ def _csv(path, warm, learned, seed=0):
     for f in range(1, 5):
         for i in range(3):
             cold = rng.uniform(0.2, 0.4)
-            lossy = cold + 0.1
-            prior = lossy + warm
+            population = cold + 0.1
+            prior = population + warm
             rows.append(
                 {
                     "source": "MADDE",
@@ -24,7 +24,7 @@ def _csv(path, warm, learned, seed=0):
                     "dim": 2,
                     "best_after_warmup": 1.0 * i,
                     "aocc_cold": cold,
-                    "aocc_lossy": lossy,
+                    "aocc_population": population,
                     "aocc_prior": prior,
                     "aocc_translated": prior + learned * f,
                 }
@@ -95,7 +95,7 @@ def _fold_csv(path, functions, learned, seed=0):
                     "dim": 2,
                     "best_after_warmup": f + 0.1 * i,
                     "aocc_cold": prior - 0.2,
-                    "aocc_lossy": prior - 0.1,
+                    "aocc_population": prior - 0.1,
                     "aocc_prior": prior,
                     "aocc_translated": prior + learned(f),
                 }
@@ -130,6 +130,27 @@ def test_mismatch_within_a_seed_is_flagged(tmp_path):
     a = _fold_csv(tmp_path / "a_s1.csv", range(1, 9), lambda f: 0.01)
     b = _fold_csv(tmp_path / "b_s1.csv", range(9, 17), lambda f: 0.01)
     assert cv.mismatched_pairs(cv.load([a, b])) == ["MADDE->CMAES"]
+
+
+def test_mixtures_are_reported_apart(tmp_path, monkeypatch):
+    path = _csv(tmp_path / "a_s1.csv", 0.03, 0.01)
+    bbob = pd.read_csv(path)
+    mix = bbob.assign(function="mix", problem_id="m" + bbob["problem_id"])
+    mix["aocc_translated"] = mix["aocc_prior"] - 0.1
+    pd.concat([bbob, mix]).to_csv(path, index=False)
+    s = cv.summarize(cv.load([path])).set_index("set")
+    assert s.loc["BBOB", "gain_vs_prior"] == pytest.approx(0.025)
+    assert s.loc["BBOB", "functions_improved"] == "4/4"
+    assert s.loc["mixtures", "gain_vs_prior"] == pytest.approx(-0.1)
+    # Mixtures are not independent functions: no test over functions.
+    assert np.isnan(s.loc["mixtures", "p_fn_holm"]) and s.loc["BBOB", "p_fn_holm"] < 1
+    monkeypatch.setattr("sys.argv", ["x", path, "--out-dir", str(tmp_path / "out")])
+    cv.main()
+    assert "mixtures" in (tmp_path / "out" / "report.md").read_text()
+
+
+def test_holm_ignores_missing_tests():
+    np.testing.assert_allclose(cv.holm(np.array([0.01, np.nan, 0.04])), [0.02, np.nan, 0.04])
 
 
 def test_cli_reference_section(tmp_path, monkeypatch):

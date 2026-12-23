@@ -21,7 +21,7 @@ import torch
 from torch import Tensor, nn
 
 from algorithm_translation.models.layers import MLP, DimAttention, ParticlePool
-from algorithm_translation.models.norm import _CLIP, NormContext
+from algorithm_translation.models.norm import NormContext
 from algorithm_translation.state.canonical import HISTORY_X, HISTORY_Y, CanonicalState
 from algorithm_translation.state.schema import Struct, get_spec
 
@@ -158,17 +158,13 @@ class StateEncoder(nn.Module):
     def _global_scalars(self, state, ctx, N: int, D: int) -> Tensor:
         B = state.positions.shape[0]
         device = state.positions.device
-        # Clamp to the same band as every other normalized feature: a *converged*
-        # population (near-identical values) drives ``val_std`` to its 1e-6 floor,
-        # which would otherwise blow this ratio up to ~1e6 and — since it feeds
-        # the critic MLP linearly — make the value prediction (and its Huber loss)
-        # explode. Strong local methods like BOBYQA hit this regime often.
-        best_y_std = (
-            ((state.best_y - ctx.val_mean) / ctx.val_std).reshape(B, 1).clamp(-_CLIP, _CLIP)
-        )
+        # Clamped like every other normalized feature: a *converged* population
+        # (near-identical values) drives ``val_std`` to its 1e-6 floor and this ratio
+        # to ~1e6. Strong local methods like BOBYQA get there often.
+        best_y = ctx.normalize(state.best_y.reshape(B, 1), Struct.PER_PARTICLE, False)
         log_n = torch.full((B, 1), float(N), device=device).log1p()
         log_d = torch.full((B, 1), float(D), device=device).log1p()
-        feats = [best_y_std, log_n, log_d]
+        feats = [best_y, log_n, log_d]
         for f in self.scalar_fields:
             s = ctx.normalize_field(state.specific[f.name], f).reshape(B, 1)
             feats.append(s)

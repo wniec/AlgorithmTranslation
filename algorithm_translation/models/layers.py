@@ -7,9 +7,6 @@
   with an additive bias built from a covariance matrix; equivariant to a
   permutation of coordinate axes (permuting the tokens permutes the bias rows
   and columns identically).
-* ``CovFactorHead`` — decodes a positive-semidefinite covariance as
-  ``L Lᵀ + diag(d)`` from per-dimension tokens, so it is PSD by construction and
-  coordinate-equivariant.
 """
 
 from __future__ import annotations
@@ -74,32 +71,3 @@ class DimAttention(nn.Module):
         tokens = tokens + self.proj(out)
         tokens = tokens + self.ff(self.norm2(tokens))
         return tokens
-
-
-class CovFactorHead(nn.Module):
-    """Decode a PSD covariance ``L Lᵀ + diag(softplus(d))`` from dim-tokens.
-
-    ``factor`` exposes the raw factor coordinates ``(L, d_raw)`` so an RL policy
-    can place a Gaussian on them and still obtain a PSD covariance via
-    ``assemble``; ``forward`` is the deterministic ``assemble(factor(...))``.
-    """
-
-    def __init__(self, hidden: int, rank: int = 4):
-        super().__init__()
-        self.rank = rank
-        self.to_factor = nn.Linear(hidden, rank)  # row of L per dimension
-        self.to_diag = nn.Linear(hidden, 1)
-
-    def factor(self, dim_tokens: Tensor) -> tuple[Tensor, Tensor]:
-        L = self.to_factor(dim_tokens)  # (B, D, rank)
-        d_raw = self.to_diag(dim_tokens).squeeze(-1)  # (B, D), pre-softplus
-        return L, d_raw
-
-    @staticmethod
-    def assemble(L: Tensor, d_raw: Tensor) -> Tensor:
-        diag = F.softplus(d_raw) + 1e-4
-        return L @ L.transpose(-2, -1) + torch.diag_embed(diag)
-
-    def forward(self, dim_tokens: Tensor) -> Tensor:
-        # dim_tokens (B, D, H) -> covariance (B, D, D), normalized frame
-        return self.assemble(*self.factor(dim_tokens))

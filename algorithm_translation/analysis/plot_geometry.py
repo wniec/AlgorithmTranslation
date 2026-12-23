@@ -64,7 +64,7 @@ def fig_geometry(df, trajs, out_dir):
 
     # (2) principal-axis orientation: alignment with the swarm PCA and the prior.
     for col, color, label in (
-        ("tr_orient_cos_swarm", COLORS["lossy"], "vs swarm PCA"),
+        ("tr_orient_cos_swarm", COLORS["population"], "vs swarm PCA"),
         ("tr_orient_cos_prior", COLORS["prior"], "vs prior axis"),
     ):
         if col in cma:

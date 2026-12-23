@@ -4,7 +4,7 @@ Three sources:
 
 * a **training run** on disk, named by its ``--out`` checkpoint (or that path
   without ``.pt``): the per-update metrics in ``<stem>.metrics.jsonl`` (written
-  by every trainer) and, for runs older than that file, the held-out scores
+  by the trainer) and, for runs older than that file, the held-out scores
   stored in each autosave ``<stem>_upd#####.pt``;
 * a **W&B run** (``entity/project/run_id``), for runs only logged there;
 * an **eval CSV** written by ``uv run eval --save``: one row per episode.
@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from algorithm_translation.evaluation.anytime import ert
+from algorithm_translation.evaluation.ert import ert
 from algorithm_translation.evaluation.heldout import AOCC_TIE_TOL, HANDOFFS, REFERENCES
 
 # Logged key prefix -> split name used in the tables.
@@ -98,7 +98,7 @@ def _eval_rows(rec: dict, update: int) -> list[dict]:
                 "update": update,
                 "split": EVAL_SPLITS[prefix],
                 "direction": direction,
-                "metric": metric,
+                "metric": current_names(metric),
                 "value": float(value),
             }
         )
@@ -183,10 +183,17 @@ def load_wandb_run(run_path: str, label: str | None = None) -> Run:
 # --------------------------------------------------------------------------- #
 
 
-def add_references(df: pd.DataFrame) -> pd.DataFrame:
-    """Fill in the runs without a switch for CSVs written before they were saved:
-    ``target_only`` follows from ``reward_coldtarget``; ``source_only`` was never run,
-    so it stays missing (NaN) until the model is evaluated again."""
+def current_names(name: str) -> str:
+    """A metric or column name as written now: the **population** hand-off used to be
+    called ``lossy``."""
+    return name.replace("lossy", "population")
+
+
+def read_episodes(path: str) -> pd.DataFrame:
+    """One eval CSV under the current column names. A CSV written before the runs without
+    a switch were saved gets ``target_only`` from ``reward_coldtarget``; its
+    ``source_only`` was never run and stays missing until the model is evaluated again."""
+    df = pd.read_csv(path).rename(columns=current_names)
     if "aocc_target_only" not in df and {"aocc_translated", "reward_coldtarget"} <= set(df):
         df = df.assign(aocc_target_only=df["aocc_translated"] - df["reward_coldtarget"])
     return df
@@ -197,7 +204,7 @@ def load_episodes(paths: list[str], labels: list[str] | None = None) -> pd.DataF
     ``direction`` and the per-episode differences used by the summaries."""
     frames = []
     for i, path in enumerate(paths):
-        df = add_references(pd.read_csv(path))
+        df = read_episodes(path)
         label = labels[i] if labels and i < len(labels) else os.path.splitext(
             os.path.basename(path)
         )[0]
@@ -349,7 +356,7 @@ def ert_summary(df: pd.DataFrame) -> pd.DataFrame:
 KEY_METRICS = (
     "reward/relative",
     "win_rate/aocc_vs_prior",
-    "win_rate/translated_vs_lossy",
+    "win_rate/translated_vs_population",
     "log10_prec/translated",
 )
 
@@ -365,15 +372,16 @@ def eval_wide(run: Run, split: str, direction: str) -> pd.DataFrame:
 
 
 def eval_directions(run: Run) -> list[str]:
-    """The directions with evals; ``mean`` (the average over both
-    directions) last."""
+    """The directions with evals; ``mean`` (the average over two directions, in
+    older runs that trained both) last."""
     dirs = sorted(set(run.evals["direction"]))
     return [d for d in dirs if d != "mean"] + (["mean"] if "mean" in dirs else [])
 
 
 def run_summary(runs: list[Run], tail: int = 10) -> pd.DataFrame:
-    """Per run x split x direction: the last checkpoint's key metrics and the
-    best checkpoint by ``reward/relative``. Training columns: the mean return
+    """Per run x split x direction: the last checkpoint's key metrics. (Not the
+    best checkpoint's: picking it by its held-out score would make that score optimistic,
+    as nothing else is held out to judge the pick.) Training columns: the mean return
     over the last ``tail`` updates and its peak (``tail``-update rolling mean)."""
     rows = []
     for run in runs:
@@ -399,9 +407,5 @@ def run_summary(runs: list[Run], tail: int = 10) -> pd.DataFrame:
                 for m in KEY_METRICS:
                     if m in w:
                         row[f"last {m}"] = last[m]
-                if "reward/relative" in w:
-                    best = w.loc[w["reward/relative"].idxmax()]
-                    row["best reward/relative"] = best["reward/relative"]
-                    row["best update"] = int(best["update"])
                 rows.append(row)
     return pd.DataFrame(rows)

@@ -1,4 +1,4 @@
-"""Training mixtures of BBOB functions (suite/mixtures.py): only training
+"""Mixtures of BBOB functions (suite/mixtures.py): only training
 functions ever get weight, a problem rebuilds exactly from its id, and the
 optimizers and env run on them like on any BBOB problem."""
 
@@ -7,7 +7,11 @@ import argparse
 import numpy as np
 import pytest
 
-from algorithm_translation.cli.scenario import add_scenario_args, split_from_args
+from algorithm_translation.cli.scenario import (
+    add_scenario_args,
+    problem_sets,
+    split_from_args,
+)
 from algorithm_translation.models.prior import prior_native
 from algorithm_translation.rl.env import TranslationEnv
 from algorithm_translation.suite import IOHSuite, problem_dim
@@ -21,6 +25,7 @@ from algorithm_translation.suite.mixtures import (
     mixture_spec,
     parse_mixture_id,
 )
+from algorithm_translation.suite.rubber_ruler import rubber_id
 
 
 def _train_args(*argv):
@@ -29,33 +34,44 @@ def _train_args(*argv):
     return p.parse_args(list(argv))
 
 
-def test_lopo_mixtures_never_weight_a_held_out_function():
+def test_lopo_mixtures_stay_on_their_side_of_the_split():
     args = _train_args("--dims", "5", "10", "--mixture-fraction", "0.5")
-    train, test = split_from_args(args)
-    train_f, test_f = split_functions("easy")
-    mixtures = [i for i in train if is_mixture(i)]
-    assert mixtures and not any(is_mixture(i) for i in test)
-    for pid in mixtures:
-        fids, _, _ = parse_mixture_id(pid)
-        assert set(fids) <= train_f
-        # The problem IOH actually builds: zero weight on every other function.
-        w = np.asarray(mixture_problem(pid).weights)
-        assert {i + 1 for i in np.flatnonzero(w)} == set(fids)
-        assert not ({i + 1 for i in np.flatnonzero(w)} & test_f)
+    for ids, own in zip(problem_sets(args), split_functions("easy"), strict=True):
+        mixtures = [i for i in ids if is_mixture(i)]
+        assert len(mixtures) == len(ids) / 2
+        for pid in mixtures:
+            fids, _, _ = parse_mixture_id(pid)
+            assert set(fids) <= own
+            # The problem IOH actually builds: zero weight on every other function.
+            w = np.asarray(mixture_problem(pid).weights)
+            assert {i + 1 for i in np.flatnonzero(w)} == set(fids)
+
+
+def test_loio_shares_no_mixture():
+    # Two functions: every mixture has the same components on both sides.
+    train, test = problem_sets(
+        _train_args(
+            "--scenario", "loio", "--dims", "5", "--functions", "4", "10",
+            "--mixture-fraction", "0.9",
+        )
+    )
+    assert sum(map(is_mixture, train)) == 180 and sum(map(is_mixture, test)) == 90
+    assert not set(train) & set(test)
 
 
 def test_fraction_is_per_dimension_and_ids_are_unique():
     args = _train_args("--dims", "5", "10", "--mixture-fraction", "0.5")
-    train, _ = split_from_args(args)
+    plain, _ = split_from_args(args)
+    train, _ = problem_sets(args)
     assert len(set(train)) == len(train)
     for d in (5, 10):
         ids = [i for i in train if problem_dim(i) == d]
         n_mix = sum(map(is_mixture, ids))
         assert n_mix == len(ids) - n_mix == 16 * 15  # one mixture per BBOB problem
     assert mixture_count(240, 0.2) == 60
-    assert split_from_args(_train_args("--dims", "5"))[0] == [
-        i for i in train if problem_dim(i) == 5 and not is_mixture(i)
-    ]  # fraction 0: the plain split, unchanged
+    assert [i for i in train if not is_mixture(i)] == plain
+    no_mix = _train_args("--dims", "5")
+    assert problem_sets(no_mix) == split_from_args(no_mix)
 
 
 def test_mixtures_are_deterministic():
@@ -81,6 +97,19 @@ def test_mixture_problem_has_a_valid_optimum():
     assert min(p(x) for x in xs) > p.optimum
 
 
+def test_every_kind_of_problem_knows_its_optimum():
+    """AOCC needs it: finite, never beaten, and reached at the known best point."""
+    suite = IOHSuite()
+    for base in (*(f"bbob_f{f:03d}_i03_d05" for f in range(1, 25)), mixture_id([4, 10], 0, 5)):
+        for pid in (base, rubber_id(base, 7)):
+            p = suite.get_problem(pid)
+            assert np.isfinite(p.optimum)
+            xs = np.random.default_rng(1).uniform(-5, 5, (50, 5))
+            assert min(p(x) for x in xs) >= p.optimum
+            x_opt = np.asarray(suite.get_problem(base)._p.optimum.x)
+            assert p(x_opt) == pytest.approx(p.optimum, abs=1e-6)
+
+
 def test_bad_mixture_ids_are_rejected():
     with pytest.raises(ValueError):
         parse_mixture_id("mabbob_f04-04_s00000_d05")  # repeated function
@@ -103,10 +132,7 @@ def test_env_scores_a_handoff_on_a_mixture():
         reward_mode="absolute",
         seed=0,
     )
-    for _ in range(50):
-        obs, _ = env.reset()
-        if env.source_has_full_state():
-            break
-    assert env.source_has_full_state()
-    reward, _ = env.evaluate_action(prior_native("MADDE", obs["native"], "CMAES", obs["target_n"]))
+    obs = env.reset()
+    native = prior_native("MADDE", obs["native"], "CMAES", obs["target_n"])
+    reward = env.evaluate_action(native).reward
     assert np.isfinite(reward) and 0.0 <= reward <= 1.0  # absolute AOCC

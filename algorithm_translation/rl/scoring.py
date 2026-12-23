@@ -8,8 +8,8 @@ counterfactual baselines selected by the reward mode:
 * ``absolute``   — no baseline: the translated run's own score;
 * ``noswitch``   — the source optimizer simply continuing from its full state;
 * ``relative``   — the hand-off available without a network, running the same
-  target: the computed warm start into CMA-ES (``models/prior.py``), the shared
-  population only otherwise. Isolates translation quality;
+  target: the computed warm start (``models/prior``) for a target that has one, the
+  shared population only otherwise. Isolates translation quality;
 * ``coldtarget`` — the target optimizer run alone from FE 0, scored over the
   same post-switch window;
 * ``mixed``      — alias for ``noswitch,relative``.
@@ -68,8 +68,7 @@ class SwitchPoint:
     max_fe: int  # total FE budget
     n_fe: int  # FEs already spent when the switch happens
     best_y: float  # incumbent at the switch
-    scale: float  # reward range: gap to the optimum at the switch (or probe spread)
-    optimum: float | None
+    optimum: float  # the problem's global minimum value
     source_algo: str
     target_algo: str
     source_native: dict  # the source optimizer's augmented native state
@@ -84,9 +83,6 @@ class SwitchPoint:
 class ScoredAction:
     reward: float
     components: dict[str, float]  # per-mode reward, each averaged over seeds
-    # The first seed's translated run: the episode outcome step() records.
-    optimizer: object
-    result: dict
 
 
 @dataclass
@@ -105,9 +101,8 @@ class SwitchScorer:
         return run_term(
             result,
             self.switch.best_y,
-            max(self.switch.scale, 1e-12),
+            self.switch.optimum,
             measure=self.measure,
-            optimum=self.switch.optimum,
             decades=self.decades,
             skip=skip,
         )
@@ -131,8 +126,8 @@ class SwitchScorer:
 
     def relative_baseline_native(self, seed: int = 0) -> dict:
         """The hand-off available without a network: the computed warm start
-        for a target that has one (``models.prior``: CMA-ES, BOBYQA), the shared
-        population for every other target."""
+        for a target that has one (``models.prior``), the shared population for
+        every other target."""
         sw = self.switch
         n = sw.n_handoff if sw.n_handoff is not None else sw.n_target
         rng = np.random.default_rng(seed)
@@ -188,15 +183,13 @@ class SwitchScorer:
         each seed it is paired with the baselines run under the same seed
         (common random numbers), and every mode's reward is averaged over seeds.
         Modes are summed into the total reward."""
-        terms, first = [], None
+        terms = []
         for seed in self.seeds:
             try:
-                opt, result = self.run_target(action_native, seed)
+                _, result = self.run_target(action_native, seed)
                 terms.append(self.term(result))
             except NUMERICAL_ERRORS as exc:
-                # The hand-off broke the target: score it as a run that made no
-                # progress, and continue the episode from the network-free
-                # hand-off so step() still has an optimizer and result.
+                # The hand-off broke the target: score it as a run without progress.
                 warnings.warn(
                     f"{self.switch.target_algo} failed on a translated hand-off "
                     f"(seed {seed}): {type(exc).__name__}: {exc}; scored as a "
@@ -205,11 +198,6 @@ class SwitchScorer:
                     stacklevel=2,
                 )
                 terms.append(FAILED_RUN_TERM)
-                if first is not None:
-                    continue
-                opt, result = self.run_target(self.relative_baseline_native(seed), seed)
-            if first is None:
-                first = (opt, result)
         components = {
             mode: float(
                 np.mean(
@@ -221,9 +209,4 @@ class SwitchScorer:
             )
             for mode in self.modes
         }
-        return ScoredAction(
-            reward=float(sum(components.values())),
-            components=components,
-            optimizer=first[0],
-            result=first[1],
-        )
+        return ScoredAction(reward=float(sum(components.values())), components=components)

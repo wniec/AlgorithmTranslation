@@ -24,9 +24,9 @@
 # Runs are named MADDE_CMAES_grpo_cdb<c>_rank<r>_s<seed> (seed s = fold s-1) and
 # saved to models/sweeps/MADDE_CMAES_grid/.
 #
-# The checkpoint evaluation in W&B uses each run's own --switch-cdb, so it does
-# not compare different cdb values on the same problems. Compare them with
-# hpc/sweeps/MADDE_CMAES_grid_eval.sh, which evaluates every model at the same cdbs.
+# The checkpoint evaluation in W&B and hpc/sweeps/MADDE_CMAES_grid_eval.sh both use
+# each run's own --switch-cdb, so different cdb values are scored on different switch
+# points. EVAL_CDBS="1 4" on the latter evaluates every model at the same cdbs.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -58,7 +58,7 @@ for c in ${CDB_VALUES}; do
     echo "== ${tag}: --switch-cdb ${c} --cov-rank ${r}"
     n=$((n + 1))
     [[ -n "${DRY_RUN:-}" ]] && continue
-    RUN_TAG="${tag}" TRAINER=grpo hpc/pairs/MADDE_CMAES.sh "${sbatch_args[@]}" -- \
+    RUN_TAG="${tag}" hpc/pairs/MADDE_CMAES.sh "${sbatch_args[@]}" -- \
       --switch-cdb "${c}" --cov-rank "${r}" ${extra[@]+"${extra[@]}"}
   done
 done
