@@ -339,3 +339,71 @@ def plot_episode_precision(df: pd.DataFrame, path: str) -> str | None:
         ax.grid(axis="x", visible=False)
         ax.set_title(f"{label}: {direction.replace('_to_', ' → ')}")
     return _finish(fig, path, "Final precision by hand-off (lower is better)")
+
+
+def plot_ert(summary: pd.DataFrame, path: str) -> str | None:
+    """ERT (FEs per dimension) and success rate against the precision target,
+    over all episodes (``ert_summary``): each hand-off, and each optimizer alone (dashed)."""
+    if summary.empty:
+        return None
+    panels = _panels(summary)
+    names = ("translated", "prior", "lossy", "cold", "source_only", "target_only")
+    runs = [k for k in names if f"ert_{k}" in summary]
+    fig, axes = plt.subplots(2, len(panels), figsize=(4.6 * len(panels), 5.4), squeeze=False,
+                             sharex=True, sharey="row")
+    targets = sorted(summary["target"].unique(), reverse=True)
+    for (top, bottom), (label, direction, g) in zip(axes.T, panels, strict=True):
+        g = g.set_index("target").reindex(targets)
+        x = np.arange(len(targets))
+        for i, k in enumerate(runs):
+            style = {"color": color(i), "marker": "o", "markersize": 4,
+                     "linestyle": "--" if k.endswith("_only") else "-"}
+            y = g[f"ert_{k}"].replace(np.inf, np.nan)  # never reached: no point
+            top.plot(x, y, label=k, **style)
+            bottom.plot(x, g[f"success_{k}"], **style)
+        top.set_yscale("log")
+        top.set_title(f"{label}: {direction.replace('_to_', ' → ')}")
+        bottom.set_ylim(-0.03, 1.03)
+        bottom.set_xticks(x, [f"{t:.0e}" for t in targets])
+        bottom.set_xlabel("precision target")
+    axes[0][0].set_ylabel("ERT (FEs / dimension)")
+    axes[1][0].set_ylabel("success rate")
+    axes[0][0].legend(loc="best")
+    return _finish(fig, path, "Expected running time (lower is better; dashed: no switch)")
+
+
+def plot_ert_by_function(table: pd.DataFrame, path: str) -> str | None:
+    """Heatmap, function x target, of the ERT speedup over the prior
+    (``ert_table`` by function). Blue = translated is faster."""
+    if table.empty:
+        return None
+    panels = _panels(table)
+    targets = sorted(table["target"].unique(), reverse=True)
+    n_fn = table["function"].nunique()
+    fig, axes = plt.subplots(1, len(panels), figsize=(5.4 * len(panels), 0.32 * n_fn + 1.9),
+                             squeeze=False, layout="constrained")
+    for ax, (label, direction, g) in zip(axes[0], panels, strict=True):
+        t = g.pivot(index="function", columns="target", values="speedup_vs_prior")
+        t = t.reindex(columns=targets).sort_index()
+        with np.errstate(divide="ignore"):
+            z = np.log2(t.to_numpy(float))  # only one succeeded: +-inf, at the scale's ends
+        im = ax.imshow(np.clip(z, -2, 2), aspect="auto", cmap=DIVERGING,
+                       norm=TwoSlopeNorm(0.0, -2, 2), interpolation="nearest")
+        for (i, j), v in np.ndenumerate(t.to_numpy(float)):
+            if np.isnan(v):
+                continue
+            text = "only T" if np.isinf(v) else "only P" if v == 0 else f"{v:.2f}"
+            ax.text(j, i, text, ha="center", va="center", fontsize=7,
+                    color=SURFACE if abs(z[i, j]) > 1.2 else TEXT)
+        ax.set_yticks(range(len(t.index)), t.index)
+        ax.set_xticks(range(len(targets)), [f"{x:.0e}" for x in targets])
+        ax.set_xlabel("precision target (T / P: only translated / prior reached it)")
+        ax.grid(False)
+        ax.set_title(f"{label}: {direction.replace('_to_', ' → ')}")
+    cb = fig.colorbar(im, ax=axes[0].tolist(), shrink=0.9, ticks=[-2, -1, 0, 1, 2])
+    cb.ax.set_yticklabels(["≤1/4", "1/2", "1", "2", "≥4"])
+    cb.set_label("ERT prior / translated (blue: translated faster)")
+    cb.outline.set_visible(False)
+    fig.savefig(path, bbox_inches=None)
+    plt.close(fig)
+    return path

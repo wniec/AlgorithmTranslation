@@ -10,9 +10,9 @@ from algorithm_translation.analysis.common import GRID
 from algorithm_translation.analysis.geometry import cmaes_geometry
 from algorithm_translation.analysis.latent import encode_g, warp_invariance
 from algorithm_translation.cli import population_sizes
-from algorithm_translation.evaluation.anytime import ERT_TARGETS
 from algorithm_translation.evaluation.heldout import (
     REFERENCES,
+    ert_columns,
     function_label,
     run_references,
     translate_with_action,
@@ -145,7 +145,6 @@ def run_episode(
         "function": function_label(problem_id),
         "dim": dim,
         "direction": f"{source}->{target}",
-        "switch_fe": int(switch),
         "frac_budget": float(switch / max_fe),
         "optimum": opt_val,
         "best_after_warmup": best_after_warmup,
@@ -158,6 +157,7 @@ def run_episode(
         },
         **{f"aocc_{k}": scorer.term(r) for k, r in results.items()},
         **{f"aocc_{k}": scorer.term(r, skip=n_fe) for k, r in refs.items()},
+        **ert_columns(src, y_probe, results, refs, opt_val, max_fe),
     }
 
     # --- CMA-ES geometry (target side) --------------------------------------- #
@@ -198,14 +198,13 @@ def run_episode(
             warp_seeds,
         )
 
-    # --- trajectories: convergence curve + FE-to-target per hand-off --------- #
+    # --- trajectories: convergence curve per hand-off ------------------------ #
     g_hi = max(best_after_warmup - opt_val, 1e-12)
     traj = {
         "dim": dim,
         "function": row["function"],
         "g": g0,
         "curves": {},
-        "ttt": {},
         "tr_c_eig": geom.get("c_eig"),
         "prior_c_eig": prior_c_eig,
     }
@@ -225,18 +224,7 @@ def run_episode(
         v = np.log10(g_hi / gap) / decades  # [0,1], = AOCC integrand
         t = fe / max_fe  # budget fraction
         traj["curves"][k] = np.interp(np.linspace(0, 1, GRID), np.clip(t, 0, 1), v)
-        traj["ttt"][k] = _fe_to_targets(best - opt_val, fe / max_fe)
     return row, traj
-
-
-def _fe_to_targets(gap: np.ndarray, frac: np.ndarray) -> dict:
-    """Budget fraction at which the best-so-far gap first reaches each ERT
-    target, NaN if never (``gap`` and ``frac`` are aligned, gap non-increasing)."""
-    out = {}
-    for tau in ERT_TARGETS:
-        hit = np.flatnonzero(gap <= tau)
-        out[float(tau)] = float(frac[hit[0]]) if hit.size else float("nan")
-    return out
 
 
 def collect(pair, args, test_ids, directions, switch_cdb):

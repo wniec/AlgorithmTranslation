@@ -18,7 +18,6 @@ from algorithm_translation.analysis.common import (
     rgba,
     write,
 )
-from algorithm_translation.evaluation.anytime import ERT_TARGETS
 
 
 def _median_band(curves: list[np.ndarray]):
@@ -26,7 +25,7 @@ def _median_band(curves: list[np.ndarray]):
     return np.nanmedian(a, 0), np.nanpercentile(a, 25, 0), np.nanpercentile(a, 75, 0)
 
 
-def fig_dynamics(df, trajs, out_dir):
+def fig_dynamics(df, trajs, ert, out_dir):
     grid = np.linspace(0, 1, GRID)
     fig = figure(
         2,
@@ -107,20 +106,14 @@ def fig_dynamics(df, trajs, out_dir):
     fig.update_xaxes(title_text="fraction of the total budget", row=1, col=2)
     fig.update_yaxes(title_text="log-gap closed", row=1, col=2)
 
-    # (3) ERT speedup over prior per precision target.
-    def _med_ttt(k, tau):
-        return np.nanmedian([t["ttt"][k][float(tau)] for t in trajs if k in t["ttt"]])
-
-    speeds = []
-    for tau in ERT_TARGETS:
-        mt, mp = _med_ttt("translated", tau), _med_ttt("prior", tau)
-        ok = np.isfinite(mt) and np.isfinite(mp) and mt > 0
-        speeds.append(mp / mt if ok else np.nan)
+    # (3) ERT speedup over prior per precision target (functions x dimensions
+    # where both hand-offs reached it).
+    speeds = ert["speedup_vs_prior"].tolist()
     fig.add_trace(
         # Bars grow from the 1.0 line: up (blue) where translated reaches the
         # target faster, down (orange) where the prior does.
         go.Bar(
-            x=[f"{t:.0e}" for t in ERT_TARGETS],
+            x=[f"{t:.0e}" for t in ert["target"]],
             y=[s - 1.0 if np.isfinite(s) else np.nan for s in speeds],
             base=1.0,
             customdata=speeds,
@@ -139,7 +132,7 @@ def fig_dynamics(df, trajs, out_dir):
     )
     hline(fig, 1.0, 2, 1)
     fig.update_xaxes(title_text="precision target", type="category", row=2, col=1)
-    fig.update_yaxes(title_text="prior / translated median FE", row=2, col=1)
+    fig.update_yaxes(title_text="ERT prior / translated (geometric mean)", row=2, col=1)
 
     # (4) win-rate heatmap, function x dimension, on a diverging scale centred
     # at 0.5 (a tie): blue = translated wins more, red = the prior does.

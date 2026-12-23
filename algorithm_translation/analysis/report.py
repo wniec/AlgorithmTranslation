@@ -1,13 +1,12 @@
 """Markdown summary tables for the behaviour analysis (held-out metrics and the
-ERT-style FE-to-target table). The latent/OOD report lives in ``plot_latent.py``."""
+ERT table). The latent/OOD report lives in ``plot_latent.py``."""
 
 from __future__ import annotations
 
-import numpy as np
 import pandas as pd
 
 from algorithm_translation.analysis.common import HANDOFFS, REFERENCES
-from algorithm_translation.evaluation.anytime import ERT_TARGETS
+from algorithm_translation.cli.analyze import ERT_NOTE
 from algorithm_translation.evaluation.heldout import heldout_metrics
 
 
@@ -50,36 +49,23 @@ def holistic_tables(df: pd.DataFrame) -> str:
     return "\n".join(lines) + "\n"
 
 
-def ert_table(trajs: list) -> str:
-    """FE-to-target (budget fraction) and success rate per hand-off, plus
-    translated speedup over prior (prior median / translated median)."""
+def ert_report(ert: pd.DataFrame) -> str:
+    """ERT and success rate per run (hand-offs, then each optimizer alone)
+    and precision target, plus the translated speedup over the prior
+    (``analysis.data.ert_summary``)."""
     runs = HANDOFFS + REFERENCES
-    lines = ["\n## ERT-style FE-to-target (post-switch, budget fraction)\n"]
+    lines = ["\n## Expected Running Time (ERT)\n", ERT_NOTE]
+    lines.append("Cells: ERT in FEs per dimension (success rate).\n")
     lines.append(
-        "Median budget fraction to reach each precision target (lower = "
-        "faster), success rate in (), and translated speedup over prior.\n"
+        f"| target | {' | '.join(runs)} | before switch | speedup vs prior (cells) "
+        "| only translated / only prior |"
     )
-    head = " | ".join(runs)
-    lines.append(f"| target | {head} | speedup vs prior |")
-    lines.append("|---|" + "---|" * (len(runs) + 1))
-    for tau in ERT_TARGETS:
-        cell = {}
-        for k in runs:
-            vals = np.array([t["ttt"][k][float(tau)] for t in trajs if k in t["ttt"]], dtype=float)
-            succ = np.isfinite(vals).mean() if len(vals) else 0.0
-            med = np.nanmedian(vals) if np.isfinite(vals).any() else float("nan")
-            cell[k] = (med, succ)
-        mt, mp = cell["translated"][0], cell["prior"][0]
-        speed = (mp / mt) if (np.isfinite(mt) and np.isfinite(mp) and mt > 0) else float("nan")
-        row = " | ".join(
-            f"{cell[k][0]:.3f} ({cell[k][1]:.0%})"
-            if np.isfinite(cell[k][0])
-            else f"- ({cell[k][1]:.0%})"
-            for k in runs
-        )
+    lines.append("|---|" + "---|" * (len(runs) + 3))
+    for r in ert.to_dict("records"):
+        cells = " | ".join(f"{r[f'ert_{k}']:.0f} ({r[f'success_{k}']:.0%})" for k in runs)
+        speed = f"{r['speedup_vs_prior']:.2f}x ({r['cells']})" if r["cells"] else "-"
         lines.append(
-            f"| {tau:.0e} | {row} | {speed:.2f}x |"
-            if np.isfinite(speed)
-            else f"| {tau:.0e} | {row} | - |"
+            f"| {r['target']:.0e} | {cells} | {r['before_switch']:.0%} | {speed} "
+            f"| {r['only_translated']} / {r['only_prior']} |"
         )
     return "\n".join(lines) + "\n"

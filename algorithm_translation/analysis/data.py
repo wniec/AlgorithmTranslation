@@ -24,11 +24,13 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from algorithm_translation.evaluation.heldout import AOCC_TIE_TOL
+from algorithm_translation.evaluation.anytime import ert
+from algorithm_translation.evaluation.heldout import AOCC_TIE_TOL, HANDOFFS, REFERENCES
 
 # Logged key prefix -> split name used in the tables.
 EVAL_SPLITS = {"eval": "held-out", "eval_train": "held-in"}
 _CKPT_RE = re.compile(r"_upd(\d+)\.pt$")
+_FE_RE = re.compile(rf"^fe_({'|'.join(HANDOFFS + REFERENCES)})_(\d+e[+-]\d+)$")
 
 
 @dataclass
@@ -257,6 +259,87 @@ def episode_summary(df: pd.DataFrame) -> pd.DataFrame:
                 }
             )
     return pd.DataFrame(rows)
+
+
+def ert_table(df: pd.DataFrame, by: tuple[str, ...] = ("function", "dim")) -> pd.DataFrame:
+    """Expected Running Time per (label, direction, *by, target), one row per
+    group and target, coarsest target first.
+
+    ``ert_<run>`` (each hand-off, and each optimizer alone) is in FEs per
+    dimension, so dimensions can be pooled: the FEs spent by all runs (failed
+    runs their whole budget) over the number of successes, ``inf`` when no run
+    succeeded. ``success_<run>`` is the share of runs that succeeded, ``before_switch``
+    the share that had reached the target before the hand-off, where the hand-offs
+    cannot differ, and
+    ``speedup_vs_prior`` is ``ert_prior / ert_translated`` (> 1: translated is
+    faster; ``inf`` / 0: only translated / only the prior succeeded; NaN: neither).
+    The optimizers alone are NaN for episodes evaluated without them.
+    Empty for eval CSVs saved before the FE columns existed."""
+    cols = {}  # target -> {run: column}
+    for c in df.columns:
+        if m := _FE_RE.match(c):
+            cols.setdefault(float(m.group(2)), {})[m.group(1)] = c
+    if df.empty or not cols:
+        return pd.DataFrame()
+    rows = []
+    keys = ["label", "direction", *by]
+    for key, g in df.groupby(keys, sort=False):
+        for target in sorted(cols, reverse=True):
+            # An input without the columns (older CSV) or without an optimum is NaN.
+            gg = g.dropna(subset=[c for k, c in cols[target].items() if k in HANDOFFS])
+            if gg.empty:
+                continue
+            dim = gg["dim"].to_numpy(float)
+            row = {**dict(zip(keys, key, strict=True)), "target": target, "runs": len(gg)}
+            fe = {k: gg[c].to_numpy(float) for k, c in cols[target].items()}
+            for k, v in fe.items():
+                if np.isnan(v).any():
+                    row[f"ert_{k}"] = row[f"success_{k}"] = np.nan
+                    continue
+                row[f"ert_{k}"], n_succ = ert(v / dim, gg["max_fe"].to_numpy(float) / dim)
+                row[f"success_{k}"] = n_succ / len(gg)
+            row["before_switch"] = (fe["translated"] <= gg["switch_fe"].to_numpy(float)).mean()
+            row["speedup_vs_prior"] = _speedup(row["ert_prior"], row["ert_translated"])
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def _speedup(prior: float, translated: float) -> float:
+    if np.isinf(translated):
+        return np.nan if np.isinf(prior) else 0.0
+    return prior / translated
+
+
+def ert_summary(df: pd.DataFrame) -> pd.DataFrame:
+    """``ert_table`` over all episodes of each (label, direction), with the
+    speedup taken per function and dimension instead of from the pooled ERTs,
+    which the hardest functions dominate: ``speedup_vs_prior`` is the geometric
+    mean over the ``cells`` (function x dimension) where both hand-offs reached
+    the target; ``only_translated`` / ``only_prior`` count the cells where just
+    one of them did."""
+    pooled = ert_table(df, by=())
+    if pooled.empty:
+        return pooled
+    rows = []
+    for (label, direction, target), g in ert_table(df).groupby(
+        ["label", "direction", "target"], sort=False
+    ):
+        s = g["speedup_vs_prior"].to_numpy(float)
+        both = s[np.isfinite(s) & (s > 0)]
+        rows.append(
+            {
+                "label": label,
+                "direction": direction,
+                "target": target,
+                "speedup_vs_prior": np.exp(np.log(both).mean()) if len(both) else np.nan,
+                "cells": len(both),
+                "only_translated": int(np.isposinf(s).sum()),
+                "only_prior": int((s == 0).sum()),
+            }
+        )
+    return pooled.drop(columns="speedup_vs_prior").merge(
+        pd.DataFrame(rows), on=["label", "direction", "target"]
+    )
 
 
 # --------------------------------------------------------------------------- #

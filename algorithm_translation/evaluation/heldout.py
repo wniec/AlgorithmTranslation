@@ -21,7 +21,8 @@ Each row carries every hand-off's final best value and its AOCC term (the
 training reward's per-run score, ``SwitchScorer.term``), so ``reward/relative``
 is directly comparable to the training reward under ``--reward-mode
 relative``. It also carries the ``coldtarget`` reward of the translated run and
-the size of the deterministic action.
+the size of the deterministic action, and per hand-off the FE at which each
+precision target was reached (``ert_columns``), the input of the analysis' ERT.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ import copy
 import numpy as np
 import torch
 
+from algorithm_translation.evaluation.anytime import HANDOFF_ERT_TARGETS, fe_to_targets
 from algorithm_translation.models.norm import NormContext
 from algorithm_translation.models.prior import has_prior, target_population
 from algorithm_translation.rl.env import sample_episode_start
@@ -62,6 +64,35 @@ REFERENCES = ("source_only", "target_only")
 AOCC_TIE_TOL = 1e-6
 # An action counts as non-zero when any coordinate exceeds this in magnitude.
 ACTION_ZERO_TOL = 1e-6
+
+
+def ert_columns(src, y_probe, results: dict, refs: dict, optimum, max_fe: int) -> dict:
+    """What ERT needs from one episode: ``max_fe``, ``switch_fe`` (FEs spent when
+    the target takes over) and ``fe_<run>_<target>``, the FE at which the
+    precision first reaches each of ``HANDOFF_ERT_TARGETS`` (``inf`` if not within
+    ``max_fe``).
+
+    ``results`` are the hand-offs, which continue the warmed-up ``src``; ``refs`` the
+    runs without a switch (``run_references``; may be empty).
+
+    FEs count the whole run: probe, warmup and target (``target_only`` has neither
+    probe nor warmup). So a target the source
+    already reached before the switch costs every hand-off the same. Read from
+    ``fitness_history`` because ``y_history`` is float32, too coarse for the fine
+    targets. Without a known optimum only the two budget columns are returned."""
+    cols = {"max_fe": int(max_fe), "switch_fe": int(src.n_function_evaluations)}
+    if optimum is None:
+        return cols
+    i_best = int(np.argmin(y_probe))
+    probe = [(i_best + 1, float(y_probe[i_best]))]
+    before = {"source_only": probe, "target_only": []}
+    handoff = [*probe, *src.fitness_history]
+    for k, r in (results | refs).items():
+        history = [*before.get(k, handoff), *r["fitness_history"]]
+        hits = fe_to_targets(history, optimum, HANDOFF_ERT_TARGETS)
+        for target, fe in zip(HANDOFF_ERT_TARGETS, hits, strict=True):
+            cols[f"fe_{k}_{target:.0e}"] = fe if fe <= max_fe else float("inf")
+    return cols
 
 
 def translate_with_action(
@@ -267,6 +298,7 @@ def evaluate_problem(
         },
         **{f"aocc_{k}": scorer.term(r) for k, r in results.items()},
         **{f"aocc_{k}": scorer.term(r, skip=n_fe) for k, r in refs.items()},
+        **ert_columns(src, y_probe, results, refs, opt_val, max_fe),
         "reward_coldtarget": scorer.term(translated_res) - scorer.baseline("coldtarget", seg_seed),
         # A policy collapsed to (or stuck at) the all-zero action shows here.
         "action_rms": float(np.sqrt(np.mean(action**2))) if action.size else 0.0,

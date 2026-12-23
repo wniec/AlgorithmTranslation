@@ -381,7 +381,16 @@ Output, in `--out-dir` (default `analysis/out`, git-ignored):
 | `episodes_gain.png` | per function: every episode's AOCC gain over the prior, mean and 95% CI (over problems) |
 | `episodes_outcomes.png` | win / tie / loss shares against the prior, lossy and cold hand-offs and each optimizer alone |
 | `episodes_precision.png` | final log10 precision of each hand-off and each optimizer alone |
-| `summary.md`, `runs.csv`, `episodes.csv` | the numbers: last and best checkpoint per run, per-function episode statistics |
+| `episodes_ert.png` | Expected Running Time (FEs/dimension) and success rate per precision target (1e1 … 1e-7), for each hand-off and each optimizer alone |
+| `episodes_ert_by_function.png` | ERT speedup over the prior (ERT prior / ERT translated) per function × target |
+| `summary.md`, `runs.csv`, `episodes.csv`, `ert.csv` | the numbers: last and best checkpoint per run, per-function episode statistics, ERT per function × dimension × target |
+
+ERT is COCO's: FEs spent by all runs, failed ones their whole budget, divided by the
+number of successes. FEs are counted from the start of the run, so they include the
+warmup every hand-off shares, and targets reached before the switch (`before_switch`)
+pull the speedup towards 1. Use `--reps` for enough runs per function × dimension.
+CSVs saved before the `fe_<run>_<target>` columns existed have no ERT: re-run
+`uv run eval --save`.
 
 `uv run eval --analyze DIR` writes the above to `DIR`, and to `DIR/behaviour` the
 output of `algorithm_translation/analysis/behaviour_analysis.py` on the same episodes (interactive HTML,
@@ -389,7 +398,7 @@ plus PNG when Chrome is available: `uv run --group analysis plotly_get_chrome`):
 
 | file | shows |
 |---|---|
-| `dynamics.html` | convergence after the switch, speedup over the prior, function × dimension win rates |
+| `dynamics.html` | convergence after the switch, ERT speedup over the prior, function × dimension win rates |
 | `geometry.html` | the decoded CMA-ES state vs the prior: step scale, eigenvalues, orientation, mean offset, evolution paths (CMA-ES target only) |
 | `latent.html` | the encoder's latent: PCA, distance to the training states vs gain, invariance to value rescaling, linear probes |
 | `summary.md`, `rows.csv`, `g_held.npy`, `g_train.npy` | the numbers, one row per episode, and the latents |

@@ -1,4 +1,5 @@
-"""Anytime-performance metrics for whole-budget runs (``uv run eval-switch``).
+"""Anytime-performance metrics for whole-budget runs (``uv run eval-switch``, and
+the ERT of ``uv run eval`` / ``uv run analyze``).
 
 ``budget_aocc`` follows DynamicAlgorithmSelection's ``get_runtime_stats``: the
 precision ``best_y - optimum`` is clipped to [1e-8, 1e8], log10-normalized onto
@@ -16,6 +17,9 @@ _LOG_LB, _LOG_UB = -8.0, 8.0
 
 # Precision targets ERT is reported against.
 ERT_TARGETS = (1e-3, 1e-4, 1e-5, 1e-6, 1e-7)
+# The hand-off analysis' ladder: coarser, so hard functions that never get to
+# 1e-3 within the budget still tell the hand-offs apart.
+HANDOFF_ERT_TARGETS = (1e1, 1e0, 1e-1, 1e-2, 1e-3, 1e-5, 1e-7)
 
 
 class Recorder:
@@ -59,13 +63,13 @@ def budget_aocc(history, budget: int, optimum: float) -> float:
     return area / budget
 
 
-def fe_to_targets(history, optimum: float) -> list[float]:
-    """First FE at which the precision reaches each of ``ERT_TARGETS`` (``inf``
-    when never reached), in ``ERT_TARGETS`` order."""
-    result = [float("inf")] * len(ERT_TARGETS)
+def fe_to_targets(history, optimum: float, targets=ERT_TARGETS) -> list[float]:
+    """First FE at which the precision reaches each of ``targets`` (``inf`` when
+    never reached), in ``targets`` order."""
+    result = [float("inf")] * len(targets)
     for fe, y in history:
         prec = y - optimum
-        for j, target in enumerate(ERT_TARGETS):
+        for j, target in enumerate(targets):
             if result[j] == float("inf") and prec <= target:
                 result[j] = float(fe)
         if all(r != float("inf") for r in result):
