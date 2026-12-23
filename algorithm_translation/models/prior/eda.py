@@ -33,6 +33,7 @@ from torch import Tensor
 
 from algorithm_translation.models.norm import NormContext
 from algorithm_translation.models.prior.cmaes import _search_points
+from algorithm_translation.models.prior.residual import apply_factor
 from algorithm_translation.models.prior.source import source_distribution, source_marginals
 from algorithm_translation.optimizers.EDA import amalgam as _am
 from algorithm_translation.optimizers.EDA import umda as _um
@@ -140,6 +141,7 @@ def amalgam_from_action(
     shift: Tensor | None,
     factor: Tensor | None,
     scalars: Tensor | None,
+    cov_residual: str = "widen",
 ) -> dict[str, Tensor]:
     mean, cov = amalgam_estimate(state)
     B = mean.shape[0]
@@ -151,8 +153,7 @@ def amalgam_from_action(
     if d_ams is not None:
         ams = _SHIFT_STEP * tau.unsqueeze(-1) * d_ams
     if factor is not None:
-        f = _FACTOR_STEP * factor
-        cov = cov + tau.pow(2).reshape(B, 1, 1) * f @ f.transpose(-2, -1)
+        cov = apply_factor(cov, _FACTOR_STEP * factor, tau.pow(2), cov_residual)
     c_mult = torch.ones_like(tau)
     if scalars is not None:
         scale2 = torch.exp((2.0 * _LOG_STEP * scalars[:, 0]).clamp(-_MAX_LOG, _MAX_LOG))

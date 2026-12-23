@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import numpy as np
 import torch
-from geometry import cmaes_geometry
 
+from algorithm_translation.analysis.geometry import cmaes_geometry
 from algorithm_translation.evaluation.heldout import translate_with_action
 from algorithm_translation.models.norm import NormContext
 from algorithm_translation.state.canonical import CanonicalState, collate
@@ -27,15 +27,21 @@ def warp_values(state, seed: int):
     random strictly-increasing map (rubber-ruler psi, min-max normalized over the
     state's own values). Positions and specifics are untouched: this isolates the
     encoder's sensitivity to monotone rescaling of fitness. NB only the shared
-    value channel (+ best_y) is warped, not any value-like specific/aux field."""
+    value channel (+ best_y) is warped, not any value-like specific/aux field.
+    Points the source never evaluated (inf: a switch inside its first
+    population) stay inf, and the range comes from the finite values only."""
     y = state.values.cpu().numpy().astype(float)
     by = float(state.best_y)
-    lo = min(by, float(y.min()))
-    span = (max(float(y.max()), by) - lo) or 1.0
+    known = np.append(y, by)
+    known = known[np.isfinite(known)]
+    lo = float(known.min()) if known.size else 0.0
+    span = (float(known.max()) - lo if known.size else 0.0) or 1.0
     tg, pg = psi_grid(int(seed))
 
     def w(val):
-        return lo + span * np.interp(np.clip((np.asarray(val) - lo) / span, 0, 1), tg, pg)
+        val = np.asarray(val, dtype=float)
+        warped = lo + span * np.interp(np.clip((val - lo) / span, 0, 1), tg, pg)
+        return np.where(np.isfinite(val), warped, val)
 
     return CanonicalState(
         state.algo,

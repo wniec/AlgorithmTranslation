@@ -9,6 +9,8 @@ import torch
 
 from algorithm_translation.analysis.data import (
     episode_summary,
+    ert_summary,
+    ert_table,
     load_episodes,
     load_run,
     run_summary,
@@ -99,6 +101,64 @@ def test_episode_summary_counts_ties_half_and_clusters_by_problem(tmp_path):
     assert row["ci95"] == pytest.approx(1.96 * per_problem.std(ddof=1) / np.sqrt(2))
 
 
+def _ert_rows(function, dim, translated, prior):
+    """One row per run, with a single target; budget 100 FEs/dim, switch at 10."""
+    return [
+        {"label": "m", "direction": "A_to_B", "function": function, "dim": dim,
+         "max_fe": 100 * dim, "switch_fe": 10 * dim, "fe_translated_1e-03": t * dim,
+         "fe_prior_1e-03": p * dim}
+        for t, p in zip(translated, prior, strict=True)
+    ]
+
+
+def test_ert_charges_failed_runs_and_averages_speedup_over_cells():
+    inf = np.inf
+    df = pd.DataFrame(
+        _ert_rows("f01", 2, [20, 20], [40, 40])  # 2x faster
+        + _ert_rows("f01", 5, [40, inf], [70, 70])  # one failure: ERT 140, 2x slower
+        + _ert_rows("f02", 2, [50, 50], [inf, inf])  # only translated
+        + _ert_rows("f03", 2, [inf, inf], [5, 5])  # only the prior
+        + _ert_rows("f04", 2, [inf, inf], [inf, inf])  # neither
+    )
+    t = ert_table(df).set_index(["function", "dim"])
+    assert t.loc[("f01", 5), "ert_translated"] == 140.0  # (40 + 100) / 1
+    assert t.loc[("f01", 5), "success_translated"] == 0.5
+    speed = t["speedup_vs_prior"]
+    assert speed[("f01", 2)] == 2.0 and speed[("f01", 5)] == 0.5
+    assert speed[("f02", 2)] == inf and speed[("f03", 2)] == 0.0 and np.isnan(speed[("f04", 2)])
+    s = ert_summary(df).iloc[0]
+    assert s["speedup_vs_prior"] == pytest.approx(1.0) and s["cells"] == 2
+    assert (s["only_translated"], s["only_prior"]) == (1, 1)
+    assert s["ert_translated"] == pytest.approx((20 * 2 + 40 + 50 * 2 + 100 * 5) / 5)
+
+
+def test_ert_covers_each_optimizer_alone_where_it_was_run():
+    rows = _ert_rows("f01", 2, [20], [40])
+    df = pd.DataFrame([{**rows[0], "fe_source_only_1e-03": 160.0}, {**rows[0], "label": "old"}])
+    t = ert_table(df).set_index("label")
+    assert t.loc["m", "ert_source_only"] == 80.0
+    # Evaluated without references: the hand-offs still count.
+    assert np.isnan(t.loc["old", "ert_source_only"]) and t.loc["old", "ert_translated"] == 20.0
+
+
+def test_cli_writes_ert_and_accepts_older_csvs_beside_it(tmp_path):
+    new, old = tmp_path / "new.csv", tmp_path / "old.csv"
+    for path in (new, old):
+        _episodes(path, {"bbob_f02_1": [0.1, 0.05]})
+    df = pd.read_csv(new).assign(dim=2, max_fe=200, switch_fe=20)
+    for k, fe in (("translated", 40.0), ("prior", np.inf), ("lossy", 80.0), ("cold", 100.0)):
+        df[f"fe_{k}_1e-03"] = fe
+    df.to_csv(new, index=False)
+    out = tmp_path / "out"
+    analyze.main(["--eval", str(new), "--eval", str(old), "--out-dir", str(out)])
+    assert {"ert.csv", "episodes_ert.png", "episodes_ert_by_function.png"} <= {
+        p.name for p in out.iterdir()
+    }
+    t = pd.read_csv(out / "ert.csv")
+    assert t["label"].tolist() == ["new"] and t.loc[0, "ert_translated"] == 20.0
+    assert "Expected Running Time" in (out / "summary.md").read_text()
+
+
 def test_cli_writes_figures_and_summary(tmp_path):
     recs = [{"_config": {}}] + [_train_rec(u, 0.01 * u) for u in range(6)]
     recs += [_eval_rec(u, 0.01 * u) for u in (1, 3, 5)]
@@ -114,3 +174,48 @@ def test_cli_writes_figures_and_summary(tmp_path):
             "summary.md", "runs.csv", "episodes.csv"} <= names
     labels = set(pd.read_csv(out / "episodes.csv")["label"])
     assert labels == {"e", "e#2"}  # the same file twice is not merged
+
+
+def test_warp_values_keeps_unevaluated_points_and_order():
+    """A switch inside the source's first population leaves values at inf; they
+    must not turn the warped values into NaN (which broke the decoded covariance)."""
+    import torch
+
+    from algorithm_translation.analysis.latent import warp_values
+    from algorithm_translation.state.canonical import CanonicalState
+
+    y = torch.tensor([3.0, float("inf"), 1.0, 2.0, float("inf")])
+    state = CanonicalState("UMDA", torch.zeros(5, 2), y, torch.zeros(2), torch.tensor(1.0), {}, {})
+    out = warp_values(state, 0)
+    assert torch.equal(torch.isinf(out.values), torch.isinf(y))
+    assert not torch.isnan(out.values).any()
+    assert torch.isfinite(out.best_y)
+    assert out.values[2] < out.values[3] < out.values[0]
+
+
+def test_behaviour_episode_matches_the_evaluation():
+    """The behaviour analysis re-runs the evaluation's episodes: every score must be
+    the same, also when the source hands over fewer points than the target takes."""
+    import pytest
+    import torch
+
+    pytest.importorskip("plotly")
+    from algorithm_translation.analysis.episode import run_episode
+    from algorithm_translation.evaluation.heldout import evaluate_problem
+    from algorithm_translation.models.translator import TranslatorPair
+    from algorithm_translation.suite import IOHSuite
+
+    torch.manual_seed(0)
+    pair = TranslatorPair("PSO", "CMAES").eval()
+    kw = {"fe_multiplier": 200, "seed": 0, "problem_idx": 0, "switch_cdb": 1.0}
+    pid, suite = "bbob_f010_i01_d03", IOHSuite()
+    ev = evaluate_problem(
+        pair, "PSO", "CMAES", pid, suite,
+        n_individuals=6, n_individuals_target=12, references=True, **kw,
+    )  # fmt: skip
+    row, traj = run_episode(
+        pair, "PSO", "CMAES", pid, suite, n_src=6, n_tgt=12, seed_rep=0, **kw
+    )
+    for k in (k for k in ev if k.startswith(("aocc_", "best_"))):
+        assert row[k] == pytest.approx(ev[k], abs=1e-9), k
+    assert set(traj["curves"]) >= {"source_only", "target_only"}

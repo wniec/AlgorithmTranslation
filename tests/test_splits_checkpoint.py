@@ -159,3 +159,36 @@ def test_ppo_autosaves_and_evaluates_heldout(tmp_path):
     assert "eval/PSO_to_CMAES/reward/coldtarget" in ev
     assert "eval/PSO_to_CMAES/action/nonzero_frac" in ev
     assert "eval/CMAES_to_PSO/n_problems" not in ev  # deterministic start: one direction
+
+
+def test_cv_folds_partition_every_function_once_stratified():
+    from algorithm_translation.suite.bbob_splits import BBOB_GROUPS, cv_folds
+
+    folds = cv_folds(3, seed=0)
+    assert sorted(f for fold in folds for f in fold) == sorted(ALL_FUNCTIONS)
+    assert [len(f) for f in folds] == [8, 8, 8]
+    for group in BBOB_GROUPS:  # each fold holds 1-2 functions of every group
+        assert all(1 <= len(fold & set(group)) <= 2 for fold in folds)
+    assert cv_folds(3, seed=0) == folds and cv_folds(3, seed=1) != folds
+
+
+def test_lopo_cv_holds_out_one_fold():
+    tests = []
+    for k in range(3):
+        train, test = scenario_split("lopo", [2], split="cv", fold=k, n_folds=3)
+        train_f, test_f = {_parts(p)[0] for p in train}, {_parts(p)[0] for p in test}
+        assert not train_f & test_f and train_f | test_f == ALL_FUNCTIONS
+        tests.append(test_f)
+    assert set().union(*tests) == ALL_FUNCTIONS and sum(map(len, tests)) == 24
+    with pytest.raises(ValueError):
+        scenario_split("lopo", [2], split="cv", fold=3, n_folds=3)
+
+
+def test_cv_split_is_recorded():
+    from algorithm_translation.cli.scenario import split_from_args, split_record
+
+    p = argparse.ArgumentParser()
+    add_scenario_args(p)
+    args = p.parse_args(["--split", "cv", "--fold", "2", "--dims", "2"])
+    rec = split_record(args, *split_from_args(args))
+    assert (rec["split"], rec["fold"], rec["n_folds"], rec["split_seed"]) == ("cv", 2, 3, 0)

@@ -11,6 +11,10 @@ ALL_DIMS = [2, 3, 5, 10, 20, 40]
 ALL_FUNCTIONS = set(range(1, 25))
 INSTANCE_IDS = [1, 2, 3, 4, 5, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80]
 EASY_TRAIN_FUNCTIONS = {4, *range(6, 15), 18, 19, 20, 22, 23, 24}
+# The five BBOB function groups: separable; low/moderate conditioning; high
+# conditioning, unimodal; multimodal with adequate global structure; multimodal
+# with weak global structure. Cross-validation folds are stratified by them.
+BBOB_GROUPS = (range(1, 6), range(6, 10), range(10, 15), range(15, 20), range(20, 25))
 
 
 def problem_dim(problem_id: str) -> int:
@@ -64,12 +68,33 @@ SCENARIOS = ("lopo", "loio")
 DEFAULT_TRAIN_INSTANCES = [1, 2, 3, 4, 5, 71, 72, 73, 74, 75]
 
 
-def split_functions(split: str, seed: int = 0) -> tuple[set[int], set[int]]:
+def cv_folds(n_folds: int = 3, seed: int = 0) -> list[set[int]]:
+    """Partition the 24 BBOB functions into ``n_folds`` disjoint test folds,
+    stratified by BBOB group: each group is shuffled (with ``seed``) and dealt
+    round-robin, continuing across groups, so the folds differ in size by at most
+    one and each holds about 1/n_folds of every group."""
+    if not 2 <= n_folds <= len(ALL_FUNCTIONS):
+        raise ValueError(f"n_folds must be in 2..{len(ALL_FUNCTIONS)}, got {n_folds}")
+    rng = np.random.default_rng(seed)
+    order = [f for g in BBOB_GROUPS for f in rng.permutation(list(g)).tolist()]
+    return [set(order[k::n_folds]) for k in range(n_folds)]
+
+
+def split_functions(
+    split: str, seed: int = 0, fold: int = 0, n_folds: int = 3
+) -> tuple[set[int], set[int]]:
     """Partition the 24 BBOB functions into disjoint (train, test) sets.
 
     ``easy``: train on EASY_TRAIN_FUNCTIONS, test on the rest; ``hard``: the
-    inverse; ``random``: a seeded 2/3 - 1/3 random partition.
+    inverse; ``random``: a seeded 2/3 - 1/3 random partition; ``cv``: test on
+    fold ``fold`` of ``cv_folds(n_folds, seed)``, train on the other folds, so
+    across the folds every function is held out exactly once.
     """
+    if split == "cv":
+        if not 0 <= fold < n_folds:
+            raise ValueError(f"fold must be in 0..{n_folds - 1}, got {fold}")
+        test = cv_folds(n_folds, seed)[fold]
+        return ALL_FUNCTIONS - test, test
     if split == "easy":
         return set(EASY_TRAIN_FUNCTIONS), ALL_FUNCTIONS - EASY_TRAIN_FUNCTIONS
     if split == "hard":
@@ -91,11 +116,14 @@ def scenario_split(
     train_instances: list[int] | None = None,
     test_instances: list[int] | None = None,
     seed: int = 0,
+    fold: int = 0,
+    n_folds: int = 3,
 ) -> tuple[list[str], list[str]]:
     """Return disjoint (train_ids, test_ids) for a generalization scenario.
 
     * ``lopo`` (leave-some-problems-out): the BBOB *functions* are partitioned by
-      ``split`` (easy/hard/random); test problems are functions never seen in
+      ``split`` (easy/hard/random, or fold ``fold`` of ``n_folds`` for cv);
+      test problems are functions never seen in
       training. Instances play no role in the split: both sides use every
       BBOB instance unless ``train_instances`` / ``test_instances`` restrict
       them (``test_instances`` defaults to ``train_instances``).
@@ -108,7 +136,7 @@ def scenario_split(
     """
     if scenario == "lopo":
         train_inst = list(train_instances or INSTANCE_IDS)
-        train_f, test_f = split_functions(split, seed)
+        train_f, test_f = split_functions(split, seed, fold, n_folds)
         if functions is not None:  # optional restriction of the pool
             train_f &= set(functions)
             test_f &= set(functions)

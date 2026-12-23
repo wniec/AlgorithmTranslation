@@ -76,6 +76,8 @@ class ActorCritic(nn.Module):
         context_dim: int = CONTEXT_DIM,
         zero_mean_init: bool = False,
         use_history: bool = False,
+        cov_residual: str = "widen",
+        cov_only: bool = False,
     ):
         super().__init__()
         self.context_dim = context_dim
@@ -89,6 +91,8 @@ class ActorCritic(nn.Module):
             n_layers=n_layers,
             cov_rank=cov_rank,
             use_history=use_history,
+            cov_residual=cov_residual,
+            cov_only=cov_only,
         )
         if zero_mean_init:  # start exactly at the zero action (the prior, if any)
             self.translator.zero_mean_init()

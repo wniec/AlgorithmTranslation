@@ -342,4 +342,15 @@ class MADDE(SubOptimizer):
             self.best_so_far_y = float(best_y)
 
     def get_data(self) -> dict:
-        return dict(self._warm_start)
+        ws = dict(self._warm_start)
+        if self._n_generations == 0 and ws.get("x") is None and self.y_history:
+            # Stopped before the first generation finished (its 2 * npm * D^2
+            # evaluations are a large share of the budget at high D): the state is
+            # what was evaluated so far, the best NP points, and the archive is
+            # still empty. Without this, an early switch would have no state.
+            n = self.ndim_problem
+            x = np.asarray(self.x_history, dtype=float).reshape(-1, n)
+            y = np.asarray(self.y_history, dtype=float).reshape(-1)
+            keep = np.argsort(y, kind="stable")[: self.n_individuals]
+            ws.update(x=x[keep], y=y[keep], archive=np.empty((0, n)), archive_y=np.empty(0))
+        return ws

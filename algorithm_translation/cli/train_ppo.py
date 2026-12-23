@@ -29,6 +29,7 @@ from algorithm_translation.cli.common import (
     Checkpointer,
     add_algo_args,
     add_checkpoint_args,
+    add_covariance_args,
     add_env_args,
     add_logging_args,
     add_runtime_args,
@@ -36,6 +37,7 @@ from algorithm_translation.cli.common import (
     build_envs,
     build_logger,
     build_split,
+    check_covariance_args,
     warn_zero_mean_without_prior,
 )
 from algorithm_translation.cli.scenario import split_record
@@ -51,7 +53,7 @@ def parse_args(argv: list[str] | None = None, prog: str | None = None):
     # network
     p.add_argument("--hidden", type=int, default=64)
     p.add_argument("--n-layers", type=int, default=2)
-    p.add_argument("--cov-rank", type=int, default=4)
+    add_covariance_args(p)
     p.add_argument(
         "--use-history",
         action="store_true",
@@ -115,7 +117,9 @@ def parse_args(argv: list[str] | None = None, prog: str | None = None):
     add_runtime_args(p)
     add_checkpoint_args(p)
     add_logging_args(p)
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    check_covariance_args(p, args)
+    return args
 
 
 def main(argv: list[str] | None = None, prog: str | None = None):
@@ -138,6 +142,8 @@ def main(argv: list[str] | None = None, prog: str | None = None):
         hidden=args.hidden,
         n_layers=args.n_layers,
         cov_rank=args.cov_rank,
+        cov_residual=args.cov_residual,
+        cov_only=args.cov_only,
         use_history=args.use_history,
         log_std_init=args.log_std_init,
         zero_mean_init=args.zero_mean_init,

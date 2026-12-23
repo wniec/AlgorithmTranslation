@@ -184,3 +184,55 @@ def test_madde_translates_both_directions():
         assert out.algo == b
         assert sorted(out.specific) == sorted(f.name for f in get_spec(b).specific)
         assert all(torch.isfinite(v).all() for v in out.specific.values())
+
+
+def test_madde_has_a_state_before_its_first_generation():
+    """A switch inside MadDE's first generation (2 * D^2 initial points, then as
+    many trials) still hands over a state: the best points evaluated so far and
+    an empty archive, so no early switch is dropped from training or evaluation."""
+    from algorithm_translation.state import has_full_state
+    from algorithm_translation.state.canonical import augment_native
+
+    _, cfg = _cfg("bbob_f001_i01_d05")  # first generation: 50 + 50 evaluations
+    opt = PORTFOLIO["MADDE"](
+        cfg,
+        {"max_function_evaluations": 5000, "target_fe": 30, "seed_rng": 3, "verbose": False},
+    )
+    opt.optimize()
+    native = augment_native(opt, 5)
+    assert has_full_state("MADDE", native)
+    assert native["x"].shape == (30, 5) and native["archive"].shape == (0, 5)
+    assert np.all(np.diff(native["y"]) >= 0) and native["y"][0] == opt.best_so_far_y
+    s = to_canonical("MADDE", native)
+    assert s.specific["archive"].shape == (round(ARATE * 30), 5)  # cycled from the population
+    from algorithm_translation.state.canonical import collate
+
+    b = collate([s])
+    pair = TranslatorPair("MADDE", "CMAES").eval()
+    with torch.no_grad():
+        out = pair.translate(b, "CMAES", NormContext.from_shared(b.positions, b.values))
+    assert all(torch.isfinite(v).all() for v in out.specific.values())
+
+
+def test_evaluate_scores_early_madde_switches():
+    from algorithm_translation.evaluation.heldout import evaluate_problem
+    from algorithm_translation.suite import build_problem_ids
+
+    pair = TranslatorPair("MADDE", "CMAES").eval()
+    pid = build_problem_ids({1}, dims=[10], instances=[1])[0]  # first generation: 400 FEs
+    rows = [
+        evaluate_problem(
+            pair,
+            "MADDE",
+            "CMAES",
+            pid,
+            IOHSuite(),
+            fe_multiplier=100,
+            n_individuals=None,
+            seed=0,
+            problem_idx=i,
+            switch_cdb=14,
+        )
+        for i in range(3)
+    ]
+    assert all(r is not None for r in rows)

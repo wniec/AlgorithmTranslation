@@ -5,22 +5,34 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from common import GRID
-from geometry import cmaes_geometry
-from latent import encode_g, warp_invariance
 
+from algorithm_translation.analysis.common import GRID
+from algorithm_translation.analysis.geometry import cmaes_geometry
+from algorithm_translation.analysis.latent import encode_g, warp_invariance
 from algorithm_translation.cli import population_sizes
-from algorithm_translation.evaluation.anytime import ERT_TARGETS
-from algorithm_translation.evaluation.heldout import function_label, translate_with_action
+from algorithm_translation.evaluation.heldout import (
+    REFERENCES,
+    ert_columns,
+    function_label,
+    run_references,
+    translate_with_action,
+)
 from algorithm_translation.models.prior import has_prior
 from algorithm_translation.rl.env import sample_episode_start
 from algorithm_translation.rl.scoring import SwitchPoint, SwitchScorer
-from algorithm_translation.runs import handoff_size, make_optimizer, problem_cfg, shared_handoff
+from algorithm_translation.runs import (
+    handoff_pool_size,
+    handoff_size,
+    make_optimizer,
+    problem_cfg,
+    shared_handoff,
+)
 from algorithm_translation.seeding import Stream, derive_seed
 from algorithm_translation.state.canonical import (
     augment_native,
     from_canonical,
     has_full_state,
+    native_pool,
     to_canonical,
 )
 from algorithm_translation.suite import IOHSuite
@@ -56,19 +68,20 @@ def run_episode(
     rng = np.random.default_rng(derive_seed(seed, problem_idx, Stream.EPISODE))
     switch, x_probe, y_probe = sample_episode_start(prob, max_fe, pop, rng, switch_cdb)
     i_best = int(np.argmin(y_probe))
+    warmup_seed = derive_seed(seed, problem_idx, Stream.WARMUP, seed_rep)
     src = make_optimizer(
         source,
         cfg,
         max_fe=max_fe,
         target_fe=switch,
-        seed=derive_seed(seed, problem_idx, Stream.WARMUP, seed_rep),
+        seed=warmup_seed,
         n_individuals=n_src,
         best_y=float(y_probe[i_best]),
         n_fe_start=len(y_probe),
     )
     src.set_data(best_x=x_probe[i_best], best_y=float(y_probe[i_best]))
     src.optimize()
-    native_src = augment_native(src, dim)
+    native_src = augment_native(src, dim, handoff_pool_size(target, cfg, max_fe, n_tgt))
     if not has_full_state(source, native_src):
         return None
     best_after_warmup = float(src.best_so_far_y)
@@ -106,7 +119,12 @@ def run_episode(
     )
 
     translated_state, action = translate_with_action(
-        pair, src_canon, target, n_handoff, np.random.default_rng(seg_seed)
+        pair,
+        src_canon,
+        target,
+        n_handoff,
+        np.random.default_rng(seg_seed),
+        native_pool(native_src),
     )
     _, tr_res = scorer.run_target(from_canonical(translated_state), seg_seed)
     lossy = shared_handoff(native_src, n_handoff, target, np.random.default_rng(seg_seed))
@@ -119,21 +137,27 @@ def run_episode(
         prior_res = lossy_res
     _, cold_res = scorer.run_target(None, seg_seed)
     results = {"translated": tr_res, "prior": prior_res, "lossy": lossy_res, "cold": cold_res}
+    refs = run_references(scorer.switch, x_probe, y_probe, warmup_seed, seg_seed)
+    n_fe = scorer.switch.n_fe
 
     row = {
         "problem_id": problem_id,
         "function": function_label(problem_id),
         "dim": dim,
         "direction": f"{source}->{target}",
-        "switch_fe": int(switch),
         "frac_budget": float(switch / max_fe),
         "optimum": opt_val,
         "best_after_warmup": best_after_warmup,
         "remaining_gap": best_after_warmup - opt_val,
         "action_rms": float(np.sqrt(np.mean(action**2))) if action.size else 0.0,
         "action_max_abs": float(np.abs(action).max()) if action.size else 0.0,
-        **{f"best_{k}": float(r.get("best_so_far_y", float("inf"))) for k, r in results.items()},
+        **{
+            f"best_{k}": float(r.get("best_so_far_y", float("inf")))
+            for k, r in (results | refs).items()
+        },
         **{f"aocc_{k}": scorer.term(r) for k, r in results.items()},
+        **{f"aocc_{k}": scorer.term(r, skip=n_fe) for k, r in refs.items()},
+        **ert_columns(src, y_probe, results, refs, opt_val, max_fe),
     }
 
     # --- CMA-ES geometry (target side) --------------------------------------- #
@@ -174,44 +198,33 @@ def run_episode(
             warp_seeds,
         )
 
-    # --- trajectories: convergence curve + FE-to-target per hand-off --------- #
+    # --- trajectories: convergence curve per hand-off ------------------------ #
     g_hi = max(best_after_warmup - opt_val, 1e-12)
     traj = {
         "dim": dim,
         "function": row["function"],
         "g": g0,
         "curves": {},
-        "ttt": {},
         "tr_c_eig": geom.get("c_eig"),
         "prior_c_eig": prior_c_eig,
     }
-    for k, r in results.items():
+    for k, r in (results | refs).items():
         yh = r.get("y_history")
         if yh is None or len(yh) == 0:
             continue
         y = np.asarray(yh, dtype=float).ravel()
         best = np.minimum.accumulate(y)
-        if k != "cold":  # post-switch runs know the incumbent and start at FE=switch
-            best = np.minimum(best_after_warmup, best)
-            fe = switch + np.arange(len(best))
-        else:  # cold ran from FE 0; show its best-so-far over the whole run
+        if k in REFERENCES:  # a run without a switch starts at FE 0
             fe = np.arange(len(best))
+        else:
+            fe = n_fe + np.arange(len(best))
+            if k != "cold":  # a fresh target does not know the incumbent
+                best = np.minimum(best_after_warmup, best)
         gap = np.clip(best - opt_val, g_hi * 10.0 ** (-decades), g_hi)
         v = np.log10(g_hi / gap) / decades  # [0,1], = AOCC integrand
         t = fe / max_fe  # budget fraction
         traj["curves"][k] = np.interp(np.linspace(0, 1, GRID), np.clip(t, 0, 1), v)
-        traj["ttt"][k] = _fe_to_targets(best - opt_val, fe / max_fe)
     return row, traj
-
-
-def _fe_to_targets(gap: np.ndarray, frac: np.ndarray) -> dict:
-    """Budget fraction at which the best-so-far gap first reaches each ERT
-    target, NaN if never (``gap`` and ``frac`` are aligned, gap non-increasing)."""
-    out = {}
-    for tau in ERT_TARGETS:
-        hit = np.flatnonzero(gap <= tau)
-        out[float(tau)] = float(frac[hit[0]]) if hit.size else float("nan")
-    return out
 
 
 def collect(pair, args, test_ids, directions, switch_cdb):

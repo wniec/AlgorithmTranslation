@@ -9,10 +9,12 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 HANDOFFS = ("translated", "prior", "lossy", "cold")
+REFERENCES = ("source_only", "target_only")  # one optimizer alone, no switch
 # Figure style. Categorical hues in a fixed order (validated for colour-vision
 # deficiency as adjacent series: translated, prior, lossy, cold), so a hand-off
 # keeps its colour in every figure.
 COLORS = {"translated": "#257de0", "prior": "#f47230", "lossy": "#00b894", "cold": "#f2a600"}
+COLORS |= {"source_only": "#7a4fc9", "target_only": "#4a4f57"}  # drawn dashed
 DIVERGING = [[0.0, "#ec4647"], [0.5, "#efefef"], [1.0, "#257de0"]]  # red <- tie -> blue
 ORDINAL_BLUES = ["#84b9f3", "#519ced", "#257de0", "#1b64be", "#0f4a96"]  # light = low
 NEUTRAL = "#9c9c9c"  # a reference distribution, not a hand-off

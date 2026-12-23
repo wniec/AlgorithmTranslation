@@ -9,13 +9,20 @@ to the end of the budget under three hand-offs:
   training ``relative`` baseline (the computed warm start for a target with a
   prior, the shared population otherwise);
 * **lossy**      — only the shared population;
-* **cold**       — a fresh target that ignores the source.
+* **cold**       — a fresh target that ignores the source and has only the budget
+  left after the switch.
+
+With ``references=True`` two runs without any switch are added (``run_references``):
+
+* **source_only** — the same source run, not stopped at the switch;
+* **target_only** — the target alone from the first evaluation, with the full budget.
 
 Each row carries every hand-off's final best value and its AOCC term (the
 training reward's per-run score, ``SwitchScorer.term``), so ``reward/relative``
 is directly comparable to the training reward under ``--reward-mode
 relative``. It also carries the ``coldtarget`` reward of the translated run and
-the size of the deterministic action.
+the size of the deterministic action, and per hand-off the FE at which each
+precision target was reached (``ert_columns``), the input of the analysis' ERT.
 """
 
 from __future__ import annotations
@@ -25,6 +32,7 @@ import copy
 import numpy as np
 import torch
 
+from algorithm_translation.evaluation.anytime import HANDOFF_ERT_TARGETS, fe_to_targets
 from algorithm_translation.models.norm import NormContext
 from algorithm_translation.models.prior import has_prior, target_population
 from algorithm_translation.rl.env import sample_episode_start
@@ -50,10 +58,41 @@ from algorithm_translation.state.canonical import (
 from algorithm_translation.suite import IOHSuite
 
 HANDOFFS = ("translated", "prior", "lossy", "cold")
+# Runs of one optimizer alone over the whole budget (no switch).
+REFERENCES = ("source_only", "target_only")
 # Two AOCC terms closer than this count as a tie (half a win).
 AOCC_TIE_TOL = 1e-6
 # An action counts as non-zero when any coordinate exceeds this in magnitude.
 ACTION_ZERO_TOL = 1e-6
+
+
+def ert_columns(src, y_probe, results: dict, refs: dict, optimum, max_fe: int) -> dict:
+    """What ERT needs from one episode: ``max_fe``, ``switch_fe`` (FEs spent when
+    the target takes over) and ``fe_<run>_<target>``, the FE at which the
+    precision first reaches each of ``HANDOFF_ERT_TARGETS`` (``inf`` if not within
+    ``max_fe``).
+
+    ``results`` are the hand-offs, which continue the warmed-up ``src``; ``refs`` the
+    runs without a switch (``run_references``; may be empty).
+
+    FEs count the whole run: probe, warmup and target (``target_only`` has neither
+    probe nor warmup). So a target the source
+    already reached before the switch costs every hand-off the same. Read from
+    ``fitness_history`` because ``y_history`` is float32, too coarse for the fine
+    targets. Without a known optimum only the two budget columns are returned."""
+    cols = {"max_fe": int(max_fe), "switch_fe": int(src.n_function_evaluations)}
+    if optimum is None:
+        return cols
+    i_best = int(np.argmin(y_probe))
+    probe = [(i_best + 1, float(y_probe[i_best]))]
+    before = {"source_only": probe, "target_only": []}
+    handoff = [*probe, *src.fitness_history]
+    for k, r in (results | refs).items():
+        history = [*before.get(k, handoff), *r["fitness_history"]]
+        hits = fe_to_targets(history, optimum, HANDOFF_ERT_TARGETS)
+        for target, fe in zip(HANDOFF_ERT_TARGETS, hits, strict=True):
+            cols[f"fe_{k}_{target:.0e}"] = fe if fe <= max_fe else float("inf")
+    return cols
 
 
 def translate_with_action(
@@ -97,6 +136,45 @@ def translate_with_action(
     return out, coords[0].cpu().numpy()
 
 
+def run_references(sw: SwitchPoint, x_probe, y_probe, warmup_seed: int, segment_seed: int) -> dict:
+    """The runs without a switch, for the episode of ``sw``: ``{name: result}``.
+
+    Both cover the whole budget, so ``y_history`` starts at FE 0 (score them with
+    ``SwitchScorer.term(..., skip=sw.n_fe)``, the window the hand-offs are scored
+    on). ``source_only`` repeats the warmup (same probe and seed) and goes on to the
+    end, so up to the switch it is the run that was handed over. ``target_only`` is
+    the training env's ``coldtarget`` run. An optimizer that stops early keeps its
+    best value for the rest of the budget."""
+    i_best = int(np.argmin(y_probe))
+    src = make_optimizer(
+        sw.source_algo,
+        sw.cfg,
+        max_fe=sw.max_fe,
+        target_fe=sw.max_fe,
+        seed=warmup_seed,
+        n_individuals=sw.n_source,
+        best_y=float(y_probe[i_best]),
+        n_fe_start=len(y_probe),
+    )
+    src.set_data(best_x=x_probe[i_best], best_y=float(y_probe[i_best]))
+    source = src.optimize()
+    target = make_optimizer(
+        sw.target_algo,
+        sw.cfg,
+        max_fe=sw.max_fe,
+        target_fe=sw.max_fe,
+        seed=segment_seed,
+        n_individuals=sw.n_target,
+    ).optimize()
+    out = {}
+    for name, result, before in (("source_only", source, y_probe), ("target_only", target, [])):
+        y = np.concatenate([before, np.asarray(result["y_history"], dtype=float).ravel()])
+        if len(y) < sw.max_fe:
+            y = np.append(y, np.full(sw.max_fe - len(y), result["best_so_far_y"]))
+        out[name] = {**result, "y_history": y}
+    return out
+
+
 def evaluate_problem(
     pair,
     source,
@@ -113,6 +191,7 @@ def evaluate_problem(
     reward_measure="aocc",
     aocc_decades=4.0,
     switch_cdb=1.0,
+    references=False,
 ):
     """One held-out episode. Returns a row dict, or None when the source has
     no full state at the switch.
@@ -121,7 +200,8 @@ def evaluate_problem(
     given, the target) population. ``switch_cdb`` should be the trainer's
     ``--switch-cdb``. ``seed_rep`` re-runs the same problem and switch point
     with different optimizer seeds. ``reward_coldtarget`` is the training
-    env's ``coldtarget`` reward for the translated hand-off."""
+    env's ``coldtarget`` reward for the translated hand-off. ``references`` adds
+    ``best_*`` / ``aocc_*`` of the two runs without a switch (``REFERENCES``)."""
     prob = suite.get_problem(problem_id)
     dim = prob.dimension
     cfg = problem_cfg(prob)
@@ -134,12 +214,13 @@ def evaluate_problem(
     i_best = int(np.argmin(y_probe))
 
     # --- warm up the source optimizer to the switch ---------------------- #
+    warmup_seed = derive_seed(seed, problem_idx, Stream.WARMUP, seed_rep)
     src = make_optimizer(
         source,
         cfg,
         max_fe=max_fe,
         target_fe=switch,
-        seed=derive_seed(seed, problem_idx, Stream.WARMUP, seed_rep),
+        seed=warmup_seed,
         n_individuals=n_individuals,
         best_y=float(y_probe[i_best]),
         n_fe_start=len(y_probe),
@@ -199,13 +280,25 @@ def evaluate_problem(
         "lossy": lossy_res,
         "cold": cold_res,
     }
+    refs = (
+        run_references(scorer.switch, x_probe, y_probe, warmup_seed, seg_seed)
+        if references
+        else {}
+    )
+    n_fe = scorer.switch.n_fe
 
     return {
         "problem_id": problem_id,
         "optimum": opt_val if opt_val is not None else float("nan"),
         "best_after_warmup": best_after_warmup,
-        **{f"best_{k}": float(r.get("best_so_far_y", float("inf"))) for k, r in results.items()},
+        "switch_frac": n_fe / max_fe,
+        **{
+            f"best_{k}": float(r.get("best_so_far_y", float("inf")))
+            for k, r in (results | refs).items()
+        },
         **{f"aocc_{k}": scorer.term(r) for k, r in results.items()},
+        **{f"aocc_{k}": scorer.term(r, skip=n_fe) for k, r in refs.items()},
+        **ert_columns(src, y_probe, results, refs, opt_val, max_fe),
         "reward_coldtarget": scorer.term(translated_res) - scorer.baseline("coldtarget", seg_seed),
         # A policy collapsed to (or stuck at) the all-zero action shows here.
         "action_rms": float(np.sqrt(np.mean(action**2))) if action.size else 0.0,
@@ -244,7 +337,8 @@ def heldout_metrics(rows, by_function: bool = True) -> dict:
     """
     if not rows:
         return {"n_problems": 0}
-    handoffs = [k for k in HANDOFFS if all(f"best_{k}" in r for r in rows)]
+    runs = HANDOFFS + REFERENCES
+    handoffs = [k for k in runs if all(f"best_{k}" in r for r in rows)]
     best = {k: np.array([r[f"best_{k}"] for r in rows]) for k in handoffs}
     opt = np.array([r.get("optimum", np.nan) for r in rows])
     m = {"n_problems": len(rows)}
@@ -258,7 +352,7 @@ def heldout_metrics(rows, by_function: bool = True) -> dict:
         m[f"win_rate/translated_vs_{k}"] = float((best["translated"] < best[k]).mean())
         m[f"tie_rate/final_vs_{k}"] = float((best["translated"] == best[k]).mean())
 
-    aocc_keys = [k for k in HANDOFFS if all(f"aocc_{k}" in r for r in rows)]
+    aocc_keys = [k for k in runs if all(f"aocc_{k}" in r for r in rows)]
     if "translated" in aocc_keys:
         aocc = {k: np.array([r[f"aocc_{k}"] for r in rows]) for k in aocc_keys}
         for k in aocc_keys:
@@ -304,6 +398,7 @@ def evaluate_heldout(
     aocc_decades=4.0,
     seed_reps=1,
     switch_cdb=1.0,
+    references=False,
 ):
     """Evaluate ``pair`` on ``test_ids`` for each (source, target) in
     ``directions``; ``n_for(algo)`` gives each algorithm's population size.
@@ -314,6 +409,8 @@ def evaluate_heldout(
     episode runs ``seed_reps`` times with different optimizer seeds; all runs
     are pooled into the metrics (``n_problems`` counts distinct problems,
     ``n_runs`` problem x seed runs). Runs on a CPU copy of ``pair``.
+    ``references`` also runs each optimizer alone (off for checkpoint evals: these
+    runs cost two full budgets per episode and do not depend on the model).
 
     Returns ``(metrics, rows_by_direction)``: ``metrics`` is flat,
     ``{"<SRC>_to_<TGT>/<metric>": value}`` plus direction-averaged
@@ -351,6 +448,7 @@ def evaluate_heldout(
                     reward_measure=reward_measure,
                     aocc_decades=aocc_decades,
                     switch_cdb=switch_cdb,
+                    references=references,
                 )
                 if row is not None:
                     rows.append(row)

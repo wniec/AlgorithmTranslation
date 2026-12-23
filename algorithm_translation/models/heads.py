@@ -36,14 +36,24 @@ from torch import Tensor, nn
 from algorithm_translation.models.encoder import Latent
 from algorithm_translation.models.layers import MLP, CovFactorHead
 from algorithm_translation.models.norm import POSITION_LIKE, NormContext
-from algorithm_translation.models.prior import PRIORS
+from algorithm_translation.models.prior import COV_RESIDUALS, PRIORS
 from algorithm_translation.optimizers.DE import ARATE
 from algorithm_translation.state.canonical import CanonicalState
-from algorithm_translation.state.schema import Struct, get_spec
+from algorithm_translation.state.schema import Struct, get_spec, has_covariance
 
 
 class StateDecoder(nn.Module):
-    def __init__(self, algo: str, hidden: int = 64, cov_rank: int = 4):
+    def __init__(
+        self,
+        algo: str,
+        hidden: int = 64,
+        cov_rank: int = 4,
+        cov_residual: str = "widen",
+        cov_only: bool = False,
+    ):
+        """``cov_residual`` (``prior/residual.py``) and ``cov_only`` (the action is the
+        covariance factor alone; mean, paths and scales stay at the prior) apply to
+        targets with a full search covariance and are ignored for the others."""
         super().__init__()
         self.algo = algo
         self.hidden = hidden
@@ -58,10 +68,18 @@ class StateDecoder(nn.Module):
         self.cov_field = next((f for f in spec.specific if f.struct is Struct.MATRIX), None)
 
         self.prior = PRIORS.get(algo)
+        if cov_residual not in COV_RESIDUALS:
+            raise ValueError(f"cov_residual must be one of {COV_RESIDUALS}, got {cov_residual!r}")
+        keeps_cov = self.prior is not None and has_covariance(algo)
+        self.cov_only = bool(cov_only) and keeps_cov
+        if self.cov_only and cov_rank < 1:
+            raise ValueError("cov_only needs cov_rank >= 1: there is nothing else to decode")
+        self._build_kwargs = {"cov_residual": cov_residual} if keeps_cov else {}
         if self.prior is not None:
-            if self.prior.n_shift > 0:
-                self.pd_head = nn.Linear(hidden, self.prior.n_shift)  # per-coordinate shifts
-            self.scalar_head = nn.Linear(hidden, self.prior.n_scalar)
+            if self._n_shift > 0:
+                self.pd_head = nn.Linear(hidden, self._n_shift)  # per-coordinate shifts
+            if not self.cov_only:
+                self.scalar_head = nn.Linear(hidden, self.prior.n_scalar)
             if self._uses_factor:
                 self.factor_head = nn.Linear(hidden, cov_rank)
             self._small_init()
@@ -86,7 +104,7 @@ class StateDecoder(nn.Module):
         """Load a checkpoint whose prior head had fewer shift columns (CMA-ES
         before its evolution paths were decoded): the missing columns get zero
         weights, so the old model still decodes them as zero."""
-        if self.prior is not None and self.prior.n_shift > 0:
+        if self.prior is not None and self._n_shift > 0:
             for name in ("weight", "bias"):
                 key = f"{prefix}pd_head.{name}"
                 old = state_dict.get(key)
@@ -94,6 +112,11 @@ class StateDecoder(nn.Module):
                     pad = old.new_zeros((self.prior.n_shift - old.shape[0], *old.shape[1:]))
                     state_dict[key] = torch.cat([old, pad])
         super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+
+    @property
+    def _n_shift(self) -> int:
+        """Shift columns in the action of a target with a prior."""
+        return 0 if self.cov_only else self.prior.n_shift
 
     @property
     def _uses_factor(self) -> bool:
@@ -146,11 +169,12 @@ class StateDecoder(nn.Module):
         """Ordered (segment-name, per-sample shape) of the flat action vector."""
         segs: list[tuple[str, tuple[int, ...]]] = []
         if self.prior is not None:
-            if self.prior.n_shift > 0:
-                segs.append(("pd", (D, self.prior.n_shift)))
+            if self._n_shift > 0:
+                segs.append(("pd", (D, self._n_shift)))
             if self._uses_factor:
                 segs.append(("cov_L", (D, self.cov_rank)))
-            segs.append(("scalar", (self.prior.n_scalar,)))
+            if not self.cov_only:
+                segs.append(("scalar", (self.prior.n_scalar,)))
             return segs
         if self.pd_fields:
             segs.append(("pd", (D, len(self.pd_fields))))
@@ -200,11 +224,12 @@ class StateDecoder(nn.Module):
         parts: list[Tensor] = []
 
         if self.prior is not None:
-            if self.prior.n_shift > 0:
+            if self._n_shift > 0:
                 parts.append(self.pd_head(tokens).reshape(B, -1))  # (B, D*n_shift)
             if self._uses_factor:
                 parts.append(self.factor_head(tokens).reshape(B, -1))  # (B, D*rank)
-            parts.append(self.scalar_head(z.global_vec))  # (B, n_scalar)
+            if not self.cov_only:
+                parts.append(self.scalar_head(z.global_vec))  # (B, n_scalar)
             return torch.cat(parts, dim=-1)
 
         if self.pd_fields:
@@ -253,7 +278,7 @@ class StateDecoder(nn.Module):
         D = ctx.center.shape[-1]
         n = shared.n
         if self.prior is not None:
-            k = self.prior.n_shift
+            k = self._n_shift
             shift = coords[:, : D * k]
             shift = None if k == 0 else shift if k == 1 else shift.reshape(B, D, k)
             factor_end = D * k + (D * self.cov_rank if self._uses_factor else 0)
@@ -262,7 +287,8 @@ class StateDecoder(nn.Module):
                 if self._uses_factor
                 else None
             )
-            return self.prior.build(shared, ctx, shift, factor, coords[:, factor_end:])
+            scalars = None if self.cov_only else coords[:, factor_end:]
+            return self.prior.build(shared, ctx, shift, factor, scalars, **self._build_kwargs)
         out: dict[str, Tensor] = {}
         cov_L: Tensor | None = None
         off = 0

@@ -10,8 +10,9 @@ direction only (env start is deterministic algo_a -> algo_b) and reports:
                BBOB function (heldout_metrics), and a function x dimension
                win-rate heatmap.
   DYNAMICS  -- post-switch convergence curves (median fraction of the log-gap
-               closed vs budget, per hand-off) with a transient zoom, and an
-               ERT-style FE-to-target-precision / speedup-vs-prior table.
+               closed vs budget, per hand-off) with a transient zoom, and the
+               Expected Running Time (ERT) per precision target with its
+               speedup over the prior.
   GEOMETRY  -- what the decoder emits vs the analytic prior: action magnitude,
                and for a CMA-ES target the full picture of Sigma = sigma^2 C and
                the CMA-ES state -- step scale, anisotropy (condition number),
@@ -21,8 +22,8 @@ direction only (env start is deterministic algo_a -> algo_b) and reports:
 
 Usage (after copying the checkpoint off the cluster):
 
-    uv run --group analysis python analysis/behaviour_analysis.py MADDE CMAES \
-        --model models/MADDE_CMAES_grpo.pt --fe-multiplier 1000
+    uv run --group analysis python -m algorithm_translation.analysis.behaviour_analysis \
+        MADDE CMAES --model models/MADDE_CMAES_grpo.pt --fe-multiplier 1000
 
 Outputs to --out-dir: rows.csv, summary.md, g_held.npy (+ g_train.npy), and the
 figures dynamics / geometry (only when the target is CMA-ES) / latent as
@@ -30,7 +31,7 @@ interactive HTML (plotly; plotly.min.js is written once beside them). A PNG of
 each is also written when kaleido can render it (it needs a Chrome install:
 `uv run --group analysis plotly_get_chrome`).
 
-Needs the `analysis` dependency group: `uv run --group analysis python analysis/...`.
+Needs the `analysis` dependency group (plotly, kaleido).
 """
 
 from __future__ import annotations
@@ -39,14 +40,13 @@ import os
 
 import numpy as np
 
-# Sibling modules: running the script puts its own folder on sys.path. Compute
-# lives in episode/geometry/latent/report; the figures in plot_*.
-from episode import collect, collect_train_latents
-from plot_dynamics import fig_dynamics
-from plot_geometry import fig_geometry
-from plot_latent import fig_latent, latent_report
-from report import ert_table, holistic_tables
-
+# Compute lives in episode/geometry/latent/report; the figures in plot_*.
+from algorithm_translation.analysis.data import ert_summary
+from algorithm_translation.analysis.episode import collect, collect_train_latents
+from algorithm_translation.analysis.plot_dynamics import fig_dynamics
+from algorithm_translation.analysis.plot_geometry import fig_geometry
+from algorithm_translation.analysis.plot_latent import fig_latent, latent_report
+from algorithm_translation.analysis.report import ert_report, holistic_tables
 from algorithm_translation.cli import ALGO_CHOICES, make_parser
 from algorithm_translation.cli.scenario import add_scenario_args, resolve_test_ids
 from algorithm_translation.train_loop import (
@@ -137,7 +137,8 @@ def main():
             args.train_latent_n,
         )
 
-    report = holistic_tables(df) + ert_table(trajs) + latent_report(df, trajs, g_train)
+    ert = ert_summary(df.assign(label=""))
+    report = holistic_tables(df) + ert_report(ert) + latent_report(df, trajs, g_train)
     np.save(os.path.join(args.out_dir, "g_held.npy"), np.vstack([t["g"] for t in trajs]))
     if g_train.size:
         np.save(os.path.join(args.out_dir, "g_train.npy"), g_train)
@@ -146,7 +147,7 @@ def main():
         fh.write(report)
     print("\n" + report)
 
-    fig_dynamics(df, trajs, args.out_dir)
+    fig_dynamics(df, trajs, ert, args.out_dir)
     fig_geometry(df, trajs, args.out_dir)
     fig_latent(df, trajs, g_train, args.out_dir)
 

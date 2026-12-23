@@ -5,11 +5,13 @@ translated/lossy/cold comparison on a real BBOB problem.
 
 import math
 
+import numpy as np
 import pandas as pd
 import pytest
 import torch
 
 from algorithm_translation.cli import evaluate
+from algorithm_translation.evaluation.anytime import HANDOFF_ERT_TARGETS
 from algorithm_translation.evaluation.heldout import (
     evaluate_problem,
     heldout_metrics,
@@ -118,6 +120,15 @@ def test_zero_action_scores_exactly_the_training_baseline():
         for k in ("translated", "prior", "lossy", "cold"):
             assert math.isfinite(row[f"best_{k}"]) and 0.0 <= row[f"aocc_{k}"] <= 1.0
         assert math.isclose(row["aocc_translated"], row["aocc_prior"], abs_tol=1e-9)
+        for t in HANDOFF_ERT_TARGETS:
+            assert row[f"fe_translated_{t:.0e}"] == row[f"fe_prior_{t:.0e}"]
+            for k in ("translated", "prior", "lossy", "cold"):
+                # Reached within the budget exactly when the final precision says so.
+                fe = row[f"fe_{k}_{t:.0e}"]
+                best = min(row[f"best_{k}"], row["best_after_warmup"])
+                assert math.isfinite(fe) == (best - row["optimum"] <= t)
+                if row["best_after_warmup"] - row["optimum"] > t:
+                    assert fe > row["switch_fe"]
         rows.append(row)
     m = heldout_metrics(rows)
     assert abs(m["reward/relative"]) < 1e-9
@@ -174,5 +185,45 @@ def test_eval_analyze_runs_every_analysis_on_the_same_episodes(tmp_path):
         assert (out / "behaviour" / name).exists()
     ev, beh = pd.read_csv(out / "eval.csv"), pd.read_csv(out / "behaviour" / "rows.csv")
     assert list(ev.problem_id) == list(beh.problem_id)
-    for col in ("aocc_translated", "aocc_prior"):
+    assert (out / "ert.csv").exists()
+    for col in ("aocc_translated", "aocc_prior", "switch_fe", "fe_translated_1e+01"):
         assert ev[col].tolist() == pytest.approx(beh[col].tolist())
+
+
+def test_references_are_the_optimizers_alone():
+    """source_only is the warmup run continued: at the switch it stands where the
+    hand-offs start. target_only is the training env's coldtarget run."""
+    from algorithm_translation.evaluation import heldout
+
+    seen = {}
+    original = heldout.run_references
+
+    def spy(sw, *args):
+        seen["sw"], seen["out"] = sw, original(sw, *args)
+        return seen["out"]
+
+    pid = build_problem_ids({10}, dims=[3], instances=[1])[0]
+    kw = {"fe_multiplier": 300, "n_individuals": 12, "seed": 0, "problem_idx": 0}
+    plain = evaluate_problem(_pair(), "PSO", "CMAES", pid, IOHSuite(), **kw)
+    assert "aocc_source_only" not in plain
+    heldout.run_references = spy
+    try:
+        row = evaluate_problem(_pair(), "PSO", "CMAES", pid, IOHSuite(), references=True, **kw)
+    finally:
+        heldout.run_references = original
+    sw, out = seen["sw"], seen["out"]
+    for k in heldout.REFERENCES:
+        assert len(out[k]["y_history"]) == sw.max_fe
+        assert 0.0 <= row[f"aocc_{k}"] <= 1.0
+    before = out["source_only"]["y_history"][: sw.n_fe].min()
+    assert math.isclose(before, sw.best_y, rel_tol=1e-5)
+    assert math.isclose(
+        row["aocc_translated"] - row["aocc_target_only"], row["reward_coldtarget"], abs_tol=1e-6
+    )
+    # FE-to-target counts from FE 0 for both: the same first hit as in y_history.
+    gap = {k: out[k]["y_history"] - sw.optimum for k in heldout.REFERENCES}
+    for k in heldout.REFERENCES:
+        for t in (t for t in HANDOFF_ERT_TARGETS if t >= 1e-2):  # y_history is float32
+            hit = np.flatnonzero(gap[k] <= t)
+            assert row[f"fe_{k}_{t:.0e}"] == (hit[0] + 1 if hit.size else math.inf)
+    assert "win_rate/aocc_vs_source_only" in heldout_metrics([row])

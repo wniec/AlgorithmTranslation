@@ -85,7 +85,8 @@ For CMA-ES and BOBYQA (L-BFGS: only the two log-scales), the decoder head only p
 per-coordinate shift (mean / gradient), a low-rank factor added to the
 matrix (`--cov-rank`; PSD `F Fᵀ` for the covariance, signed `F·diag(+1, −1, …)·Fᵀ`
 for the Hessian, which may be indefinite, so it needs rank ≥ 2 to remove
-curvature) and two global log-scale shifts (step size and blend /
+curvature; `--cov-residual reshape` lets a covariance be narrowed too, and
+`--cov-only` leaves everything but the covariance at the prior) and two global log-scale shifts (step size and blend /
 curvature scale and radius), i.e. `(1 + rank)·D + 2` numbers. For CMA-ES it
 also sets the two evolution paths, one more value per coordinate each: `p_s` in
 CMA-ES's whitened units and `p_c` in units of `C`'s per-coordinate std (both
@@ -248,7 +249,8 @@ Either checkpoint is consumed directly by `uv run eval`
 
 **Train/test scenario** (both trainers, `--scenario`): every run is either
 `lopo` (**leave-some-problems-out**, default: held-out BBOB *functions*, chosen
-by `--split easy|hard|random`; instances are ignored, both sides use all 15
+by `--split easy|hard|random|cv`, where `cv` holds out fold `--fold` of `--n-folds`
+(default 3, stratified by BBOB group, seeded by `--split-seed`); instances are ignored, both sides use all 15
 unless `--instances` restricts them) or `loio` (**leave-some-instances-out**: the
 same functions, `--functions` default all 24, trained on `--instances`, default
 1-5 and 71-75, and tested on the held-out `--test-instances`, default 76-80). Envs only ever see the train problems; the split
@@ -296,9 +298,10 @@ Set `SLURM_PARTITION_NAME`, `SLURM_ACCOUNT_NAME` and, optionally,
 `SLURM_MAIL_USER` in `.env` (see `.env.example`), then:
 
 ```bash
-hpc/pairs/MADDE_CMAES.sh                  # one pair (GRPO, seed 42)
-hpc/pairs/MADDE_CMAES.sh --array=1-3      # seeds 1-3 as a job array
-TRAINER=ppo hpc/submit_all.sh             # every pair in hpc/pairs/
+hpc/pairs/MADDE_CMAES.sh                  # one pair (GRPO), 3-fold CV: runs _s1.._s3
+CV_FOLDS=0 hpc/pairs/MADDE_CMAES.sh       # fixed easy split, one run (seed 42)
+CV_FOLDS=0 hpc/pairs/MADDE_CMAES.sh --array=1-3   # fixed split, seeds 1-3
+TRAINER=ppo hpc/sweeps/pairs.sh             # every pair in hpc/pairs/
 hpc/submit.sh SPSO BOBYQA grpo --updates 200   # any pair, with train overrides
 ```
 
@@ -306,6 +309,12 @@ hpc/submit.sh SPSO BOBYQA grpo --updates 200   # any pair, with train overrides
 runner overrides them for its pair (`PAIR_ARGS`, plus `GRPO_PAIR_ARGS` /
 `PPO_PAIR_ARGS` for trainer-only options), with the reason next to each. To add
 a pair, copy a runner in `hpc/pairs/`.
+
+The pair runners cross-validate by default, like the grid sweep: with `CV_FOLDS=3`
+(default) the job array `--array=1-3` (added when none is given) trains run `_s<k>`
+with `--split cv --fold <k-1>`, so a pair's three models together are tested on all
+24 functions, each by a model that never trained on it. `CV_FOLDS=0` restores the
+fixed `--split easy` (8 held-out functions).
 
 ## Evaluate (the headline metric)
 
@@ -320,7 +329,11 @@ the best objective reached by each:
 
 - **translated** — source state run through the trained translator;
 - **lossy** — carry only the shared population (current default);
-- **cold** — fresh target, ignores the source.
+- **cold** — fresh target, ignores the source, with only the budget left.
+
+Two runs without a switch are scored on the same evaluations after the switch:
+**source_only** (the same source run, not stopped) and **target_only** (the target
+from the first evaluation, with the full budget).
 
 Success = translated ≥ lossy on average.
 
@@ -329,18 +342,18 @@ It scores the whole test set by default; `--max-problems N` takes a random N of 
 
 Add `--save results/<name>.csv` to keep every episode (one row per problem ×
 seed × direction) for `uv run analyze`, and `--reps K` to re-run each episode
-with K optimizer seeds.
+with K optimizer seeds (default: 5).
 
 ## Analyze (figures and tables)
 
 ```bash
 # everything in one command: evaluate, analyze, and the behaviour analysis
 uv run --group analysis eval MADDE CMAES --model models/MADDE_CMAES_grpo.pt --fe-multiplier 1000 \
-    --reps 2 --analyze results/madde_cmaes
+    --analyze results/madde_cmaes
 # training run(s): pass the --out path the trainer used
 uv run analyze models/MADDE_CMAES_grpo.pt
 # held-out episodes saved by eval
-uv run eval MADDE CMAES --model models/MADDE_CMAES_grpo.pt --reps 4 --save results/madde_cmaes.csv
+uv run eval MADDE CMAES --model models/MADDE_CMAES_grpo.pt --save results/madde_cmaes.csv
 uv run analyze --eval results/madde_cmaes.csv
 # everything at once, several runs overlaid, custom names
 uv run analyze models/a.pt models/b.pt --label rank4 --label rank8 \
@@ -366,20 +379,78 @@ Output, in `--out-dir` (default `analysis/out`, git-ignored):
 | `eval_curves.png` | checkpoint evals over training: gain over the prior, win rates, precision; held-out solid, held-in (`--eval-train-problems`) dashed |
 | `by_function_<run>_<split>.png` | gain over the prior per BBOB function × checkpoint |
 | `episodes_gain.png` | per function: every episode's AOCC gain over the prior, mean and 95% CI (over problems) |
-| `episodes_outcomes.png` | win / tie / loss shares against the prior, lossy and cold hand-offs |
-| `episodes_precision.png` | final log10 precision of each hand-off |
-| `summary.md`, `runs.csv`, `episodes.csv` | the numbers: last and best checkpoint per run, per-function episode statistics |
+| `episodes_outcomes.png` | win / tie / loss shares against the prior, lossy and cold hand-offs and each optimizer alone |
+| `episodes_precision.png` | final log10 precision of each hand-off and each optimizer alone |
+| `episodes_ert.png` | Expected Running Time (FEs/dimension) and success rate per precision target (1e1 … 1e-7), for each hand-off and each optimizer alone |
+| `episodes_ert_by_function.png` | ERT speedup over the prior (ERT prior / ERT translated) per function × target |
+| `summary.md`, `runs.csv`, `episodes.csv`, `ert.csv` | the numbers: last and best checkpoint per run, per-function episode statistics, ERT per function × dimension × target |
+
+ERT is COCO's: FEs spent by all runs, failed ones their whole budget, divided by the
+number of successes. FEs are counted from the start of the run, so they include the
+warmup every hand-off shares, and targets reached before the switch (`before_switch`)
+pull the speedup towards 1. Use `--reps` for enough runs per function × dimension.
+CSVs saved before the `fe_<run>_<target>` columns existed have no ERT: re-run
+`uv run eval --save`.
 
 `uv run eval --analyze DIR` writes the above to `DIR`, and to `DIR/behaviour` the
-output of `analysis/behaviour_analysis.py` on the same episodes (interactive HTML,
+output of `algorithm_translation/analysis/behaviour_analysis.py` on the same episodes (interactive HTML,
 plus PNG when Chrome is available: `uv run --group analysis plotly_get_chrome`):
 
 | file | shows |
 |---|---|
-| `dynamics.html` | convergence after the switch, speedup over the prior, function × dimension win rates |
+| `dynamics.html` | convergence after the switch, ERT speedup over the prior, function × dimension win rates |
 | `geometry.html` | the decoded CMA-ES state vs the prior: step scale, eigenvalues, orientation, mean offset, evolution paths (CMA-ES target only) |
 | `latent.html` | the encoder's latent: PCA, distance to the training states vs gain, invariance to value rescaling, linear probes |
 | `summary.md`, `rows.csv`, `g_held.npy`, `g_train.npy` | the numbers, one row per episode, and the latents |
+
+### Everything after training, in one command
+
+```bash
+hpc/post_training.sh                                   # every finished model in models/
+hpc/post_training.sh models/MADDE_CMAES_grpo*_s?.pt    # a selection
+hpc/post_training.sh -- --switch-cdb 4                 # options after -- go to `eval`
+LOCAL=1 hpc/post_training.sh -- --max-problems 10      # without Slurm
+```
+
+Submits one evaluation task per model and a report job that waits for them, and
+writes to `results/post_training` (`OUT=...` changes it): `report.md` /
+`summary.csv` compare all runs (`algorithm_translation/analysis/compare_variants.py`:
+gain over the prior per seed, function and dimension, Wilcoxon tests with Holm correction, and how much of
+the gain comes from the points, the computed warm start and learning;
+`gain_sources.csv`), and whether switching beats either optimizer alone
+(`versus_alone.csv`),
+`runs/<run>/` holds each model's figures and `pairs/<A>_<B>/` the overlaid runs.
+Rerunning skips models already evaluated with the same options (`FORCE=1` redoes
+them).
+
+### Sweeps
+
+Each sweep keeps its models in `models/sweeps/<sweep>/` and its results in
+`results/sweeps/<sweep>/`:
+
+| sweep | trained by | analyzed by |
+|---|---|---|
+| `pairs` | `hpc/sweeps/pairs.sh`, or one `hpc/pairs/<A>_<B>.sh` | `hpc/sweeps/pairs_eval.sh` (= `SWEEP=pairs hpc/post_training.sh`) |
+| `MADDE_CMAES_grid` | `hpc/sweeps/MADDE_CMAES_grid.sh` (`--switch-cdb` × `--cov-rank`) | `hpc/sweeps/MADDE_CMAES_grid_eval.sh`, then `... report` |
+
+`SWEEP=list hpc/post_training.sh` lists the sweeps found. `--use-history` runs carry
+a `_hist` tag in the same folder. A plain `hpc/submit.sh` run still goes to `models/`.
+The grid sweep trains every `CDB_VALUES` × `RANK_VALUES` cell (default 6 × 5, × 3
+seeds = 90 jobs; `DRY_RUN=1` lists them). Its runs were trained on different switch
+points, so their own evals don't compare: `MADDE_CMAES_grid_eval.sh` runs the whole
+post-training (`hpc/post_training.sh`) once per eval cdb in `EVAL_CDBS`, every model at
+that cdb, into `results/sweeps/MADDE_CMAES_grid/evalcdb<c>/` (CSVs, figures per model,
+the runs overlaid, and a report against `GRID_REFERENCE`). `report`, run after the jobs,
+redoes those reports and writes `grid.md`, the gain over the prior as a cdb × rank table.
+
+By default (`CV_FOLDS=3`) a cell's three runs are a 3-fold cross-validation over BBOB
+functions: run `_s<k>` trains with `--split cv --fold <k-1>` (folds stratified by BBOB
+group, the same for every cell), so the three models together are tested on all 24
+functions, each by a model that never trained on it. `CV_FOLDS=0` goes back to the
+fixed lopo split with three seeds. The report tests the gain over the prior with
+functions as samples (`p_fn_holm`) and every cell against `GRID_REFERENCE` (default
+`cdb4_rank4`, the pair's current setting) with a paired Wilcoxon test over functions,
+Holm-corrected (`versus_reference.csv`; marked ▲/▼ in `grid.md`).
 
 ## Layout
 
@@ -405,6 +476,7 @@ algorithm_translation/
 │   ├── heldout.py   #   one switch per held-out problem (eval + checkpoint eval)
 │   ├── switcher.py  #   random multi-switch schedules (eval-switch)
 │   └── anytime.py   #   budget AOCC, ERT, ranks
+├── analysis/        # figures and tables: `analyze`, behaviour analysis, run comparison
 └── cli/             # console-script entry points + shared CLI/env plumbing
     ├── common.py    #   shared RL CLI args, env/logger construction, autosave
     ├── scenario.py  #   lopo/loio train/test split flags + checkpoint split

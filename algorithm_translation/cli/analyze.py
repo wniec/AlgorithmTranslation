@@ -24,7 +24,11 @@ Writes to ``--out-dir`` (default ``analysis/out``):
   and checkpoint;
 * ``episodes_gain.png``, ``episodes_outcomes.png``,
   ``episodes_precision.png``: the eval CSVs, per function and hand-off;
-* ``summary.md`` plus ``runs.csv`` / ``episodes.csv``: the numbers behind them.
+* ``episodes_ert.png``, ``episodes_ert_by_function.png``: Expected Running Time
+  per precision target, for each hand-off and each optimizer alone, and
+  its speedup over the prior per function;
+* ``summary.md`` plus ``runs.csv`` / ``episodes.csv`` / ``ert.csv``: the numbers
+  behind them.
 """
 
 from __future__ import annotations
@@ -39,10 +43,21 @@ import pandas as pd
 from algorithm_translation.analysis import plots
 from algorithm_translation.analysis.data import (
     episode_summary,
+    ert_summary,
+    ert_table,
     load_episodes,
     load_run,
     load_wandb_run,
     run_summary,
+)
+
+ERT_NOTE = (
+    "ERT: FEs spent by all runs (failed runs their whole budget) / number of successful "
+    "runs, in FEs per dimension, counted from the start of the run (warmup included); "
+    "inf: no run reached the target. `before_switch`: share of runs already there "
+    "at the hand-off. `speedup_vs_prior`: geometric mean of ERT prior / translated over "
+    "the `cells` (function x dimension) where both reached the target, > 1 = translated "
+    "faster; `only_*`: cells where just one did. Per cell: `ert.csv`.\n"
 )
 
 
@@ -155,6 +170,19 @@ def main(argv=None) -> None:
                "under --reward-mode relative), ci95 its 95% half-width; win rate vs the "
                "prior counts ties as half.\n",
                markdown_table(summary)]
+        ert = ert_summary(episodes)
+        if ert.empty:
+            print("no ERT: the eval CSVs have no FE-to-target columns, re-run `uv run eval --save`")
+        else:
+            missing = set(episodes["label"]) - set(ert["label"])
+            if missing:
+                print(f"no ERT for {sorted(missing)}: saved without FE-to-target columns")
+            ert_table(episodes).to_csv(os.path.join(args.out_dir, "ert.csv"), index=False)
+            written.append(plots.plot_ert(ert, out("episodes_ert")))
+            written.append(plots.plot_ert_by_function(
+                ert_table(episodes, by=("function",)), out("episodes_ert_by_function")
+            ))
+            md += ["## Expected Running Time\n", ERT_NOTE, markdown_table(ert)]
         overall = summary[summary["function"] == "all"]
         for row in overall.itertuples(index=False):
             print(f"{row.label} {row.direction}: reward/relative={row.reward_relative:+.4f} "

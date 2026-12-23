@@ -68,3 +68,33 @@ def test_cdb_shifts_mass_earlier_then_later():
 def test_cdb_nonpositive_rejected():
     with np.testing.assert_raises(ValueError):
         sample_switch_points(4, 5000, 12, np.random.default_rng(0), cdb=0.0)
+
+
+def test_theoretical_switch_distribution_matches_the_sampler():
+    """plot_switch_points draws the formula, not samples: it must match the sampler."""
+    from algorithm_translation.analysis import plot_switch_points as sp
+    from algorithm_translation.rl.env import sample_episode_start
+
+    class Flat:
+        def __init__(self, dim):
+            self.dimension = dim
+            self.lower_bounds, self.upper_bounds = np.full(dim, -5.0), np.full(dim, 5.0)
+
+        def __call__(self, x):
+            return 0.0
+
+    w_grid = np.linspace(0, 1, 2001)
+    d = sp.position_density(w_grid, 14.0)
+    assert np.isclose(((d[1:] + d[:-1]) / 2 * np.diff(w_grid)).sum(), 1.0, atol=1e-4)
+    for omega, dim in ((1.0, 2), (4.0, 20), (14.0, 5)):
+        hi = 1000 * dim
+        rng = np.random.default_rng(0)
+        t = np.array([sample_episode_start(Flat(dim), hi, 20, rng, omega)[0] for _ in range(4000)])
+        lo = sp.t_min(dim, hi, 20)
+        assert t.min() >= lo
+        w = np.log(t / lo) / np.log(hi / lo)
+        # Kolmogorov-Smirnov distance; rounding t down shifts it by under 1/lo in w.
+        w = np.sort(w)
+        ks = np.abs(sp.position_cdf(w, omega) - np.arange(1, len(w) + 1) / len(w)).max()
+        assert ks < 0.03, (omega, dim, ks)
+        assert np.isclose(np.median(t), sp.switch_quantile(0.5, omega, lo, hi), rtol=0.06)

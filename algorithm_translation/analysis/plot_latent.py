@@ -6,7 +6,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-from common import (
+
+from algorithm_translation.analysis.common import (
     COLORS,
     INK_PRIMARY,
     NEUTRAL,

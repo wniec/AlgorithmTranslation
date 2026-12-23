@@ -33,6 +33,7 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 
 from algorithm_translation.cli import ALGO_CHOICES
+from algorithm_translation.cli.common import add_covariance_args, check_covariance_args
 
 
 def _spearman(a, b) -> float:
@@ -51,6 +52,7 @@ def _build_policy(args):
     if args.model is None:
         return ActorCritic(
             args.algo_a, args.algo_b, cov_rank=args.cov_rank,
+            cov_residual=args.cov_residual, cov_only=args.cov_only,
             log_std_init=args.log_std_init, zero_mean_init=True,
         ).eval()
     ckpt = torch.load(args.model, map_location="cpu", weights_only=False)
@@ -58,6 +60,7 @@ def _build_policy(args):
         ckpt["algo_a"], ckpt["algo_b"], hidden=ckpt.get("hidden", 64),
         n_layers=ckpt.get("n_layers", 2), cov_rank=ckpt.get("cov_rank", 4),
         use_history=ckpt.get("use_history", False),
+        cov_residual=ckpt.get("cov_residual", "widen"), cov_only=ckpt.get("cov_only", False),
     )
     sd = ckpt.get("actor_critic_state_dict")
     if sd is None:  # translator-only checkpoint: mean only, default noise
@@ -153,11 +156,13 @@ def parse_args(argv=None):
     p.add_argument("--seeds", type=int, default=4, help="seeds per seed set (A and B)")
     p.add_argument("--std-mult", type=float, default=1.0, help="scale the exploration std")
     p.add_argument("--log-std-init", type=float, default=-1.5, help="noise without --model")
-    p.add_argument("--cov-rank", type=int, default=4, help="without --model")
+    add_covariance_args(p)  # used without --model
     p.add_argument("--max-tries", type=int, default=50)
     p.add_argument("--workers", type=int, default=os.cpu_count() or 1)
     p.add_argument("--seed", type=int, default=0)
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    check_covariance_args(p, args)
+    return args
 
 
 def main(argv=None):

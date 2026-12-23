@@ -38,10 +38,23 @@ fi
 if [[ -n "${SLURM_ARRAY_TASK_ID:-}" ]]; then
   RUN_NAME="${RUN_NAME}_s${SEED}"
 fi
+# CV_FOLDS=k (exported by the submitting shell, e.g. hpc/sweeps/MADDE_CMAES_grid.sh)
+# makes the array a k-fold cross-validation over BBOB functions: task s trains
+# with --split cv on fold (s-1) mod k, so --array=1-k covers every fold once.
+CV_ARGS=()
+if [[ -n "${CV_FOLDS:-}" && "${CV_FOLDS}" != 0 ]]; then
+  [[ -n "${SLURM_ARRAY_TASK_ID:-}" ]] || {
+    echo "error: CV_FOLDS needs a job array (--array=1-${CV_FOLDS})" >&2; exit 2; }
+  CV_ARGS=(--split cv --n-folds "${CV_FOLDS}" --fold "$(( (SEED - 1) % CV_FOLDS ))")
+fi
+# MODEL_DIR (exported by the submitting shell) keeps each sweep's checkpoints in
+# their own folder, models/sweeps/<sweep>/, where hpc/post_training.sh finds them
+# with SWEEP=<sweep>. Plain hpc/submit.sh runs stay in models/.
+MODEL_DIR="${MODEL_DIR:-models}"
 
 # --- run from the project directory ------------------------------------- #
 cd "${SLURM_SUBMIT_DIR:-$(pwd)}"
-mkdir -p logs models
+mkdir -p logs "${MODEL_DIR}"
 
 # Show the run name in squeue (the log files keep the name they were opened with).
 if [[ -n "${SLURM_JOB_ID:-}" ]]; then
@@ -76,12 +89,12 @@ else
   EXTRA_ARGS=("${GRPO_ARGS[@]}")
 fi
 
-echo "run: ${RUN_NAME} | ${TRAIN_CMD[*]} ${ALGO1} ${ALGO2} ${PAIR_ARGS[*]-} | seed ${SEED}"
+echo "run: ${RUN_NAME} | ${TRAIN_CMD[*]} ${ALGO1} ${ALGO2} ${PAIR_ARGS[*]-} ${CV_ARGS[*]-} | seed ${SEED} | ${MODEL_DIR}/"
 "${TRAIN_CMD[@]}" "${ALGO1}" "${ALGO2}" \
   "${COMMON_ARGS[@]}" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
-  ${PAIR_ARGS[@]+"${PAIR_ARGS[@]}"} \
+  ${PAIR_ARGS[@]+"${PAIR_ARGS[@]}"} ${CV_ARGS[@]+"${CV_ARGS[@]}"} \
   --seed "${SEED}" \
   --wandb --wandb-run-name "${RUN_NAME}" \
-  --out "models/${RUN_NAME}.pt"
+  --out "${MODEL_DIR}/${RUN_NAME}.pt"
 
 echo "done: ${RUN_NAME} (${SLURM_JOB_ID:-local})"

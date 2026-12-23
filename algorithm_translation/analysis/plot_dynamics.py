@@ -5,19 +5,19 @@ from __future__ import annotations
 
 import numpy as np
 import plotly.graph_objects as go
-from common import (
+
+from algorithm_translation.analysis.common import (
     COLORS,
     DIVERGING,
     GRID,
     HANDOFFS,
     INK_PRIMARY,
+    REFERENCES,
     figure,
     hline,
     rgba,
     write,
 )
-
-from algorithm_translation.evaluation.anytime import ERT_TARGETS
 
 
 def _median_band(curves: list[np.ndarray]):
@@ -25,13 +25,13 @@ def _median_band(curves: list[np.ndarray]):
     return np.nanmedian(a, 0), np.nanpercentile(a, 25, 0), np.nanpercentile(a, 75, 0)
 
 
-def fig_dynamics(df, trajs, out_dir):
+def fig_dynamics(df, trajs, ert, out_dir):
     grid = np.linspace(0, 1, GRID)
     fig = figure(
         2,
         2,
         [
-            "Convergence after the switch (median; IQR band: translated)",
+            "Convergence after the switch (median; band: IQR; dashed: no switch)",
             "Transient: first 20% of the budget",
             "ERT speedup over the prior (>1 = faster)",
             "Win rate vs prior, function × dimension",  # noqa: RUF001
@@ -43,7 +43,8 @@ def fig_dynamics(df, trajs, out_dir):
     # (1) convergence curves: median fraction of log-gap closed vs budget, with
     # an IQR band and a direct label at each line's end.
     zc = int(GRID * 0.2)
-    for k in HANDOFFS:
+    for k in HANDOFFS + REFERENCES:
+        line = {"color": COLORS[k], "width": 2, "dash": "dash" if k in REFERENCES else "solid"}
         cs = [t["curves"][k] for t in trajs if k in t["curves"]]
         if not cs:
             continue
@@ -69,7 +70,7 @@ def fig_dynamics(df, trajs, out_dir):
                 y=med,
                 name=k,
                 legendgroup=k,
-                line={"color": COLORS[k], "width": 2},
+                line=line,
                 hovertemplate=f"{k}<br>budget %{{x:.2f}}<br>closed %{{y:.3f}}<extra></extra>",
             ),
             row=1,
@@ -94,31 +95,25 @@ def fig_dynamics(df, trajs, out_dir):
                 name=k,
                 legendgroup=k,
                 showlegend=False,
-                line={"color": COLORS[k], "width": 2},
+                line=line,
                 hovertemplate=f"{k}<br>budget %{{x:.3f}}<br>closed %{{y:.3f}}<extra></extra>",
             ),
             row=1,
             col=2,
         )
-    fig.update_xaxes(title_text="budget fraction after the switch", range=[0, 1.12], row=1, col=1)
+    fig.update_xaxes(title_text="fraction of the total budget", range=[0, 1.12], row=1, col=1)
     fig.update_yaxes(title_text="log-gap closed vs switch [0, 1]", row=1, col=1)
-    fig.update_xaxes(title_text="budget fraction after the switch", row=1, col=2)
+    fig.update_xaxes(title_text="fraction of the total budget", row=1, col=2)
     fig.update_yaxes(title_text="log-gap closed", row=1, col=2)
 
-    # (3) ERT speedup over prior per precision target.
-    def _med_ttt(k, tau):
-        return np.nanmedian([t["ttt"][k][float(tau)] for t in trajs if k in t["ttt"]])
-
-    speeds = []
-    for tau in ERT_TARGETS:
-        mt, mp = _med_ttt("translated", tau), _med_ttt("prior", tau)
-        ok = np.isfinite(mt) and np.isfinite(mp) and mt > 0
-        speeds.append(mp / mt if ok else np.nan)
+    # (3) ERT speedup over prior per precision target (functions x dimensions
+    # where both hand-offs reached it).
+    speeds = ert["speedup_vs_prior"].tolist()
     fig.add_trace(
         # Bars grow from the 1.0 line: up (blue) where translated reaches the
         # target faster, down (orange) where the prior does.
         go.Bar(
-            x=[f"{t:.0e}" for t in ERT_TARGETS],
+            x=[f"{t:.0e}" for t in ert["target"]],
             y=[s - 1.0 if np.isfinite(s) else np.nan for s in speeds],
             base=1.0,
             customdata=speeds,
@@ -137,7 +132,7 @@ def fig_dynamics(df, trajs, out_dir):
     )
     hline(fig, 1.0, 2, 1)
     fig.update_xaxes(title_text="precision target", type="category", row=2, col=1)
-    fig.update_yaxes(title_text="prior / translated median FE", row=2, col=1)
+    fig.update_yaxes(title_text="ERT prior / translated (geometric mean)", row=2, col=1)
 
     # (4) win-rate heatmap, function x dimension, on a diverging scale centred
     # at 0.5 (a tie): blue = translated wins more, red = the prior does.
