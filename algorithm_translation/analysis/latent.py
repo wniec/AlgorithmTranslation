@@ -3,14 +3,16 @@ the latent figures and the probe/OOD report live in ``plot_latent.py``)."""
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 import torch
+from scipy.interpolate import CubicSpline
 
 from algorithm_translation.analysis.geometry import cmaes_geometry
 from algorithm_translation.evaluation.heldout import translate_with_action
 from algorithm_translation.models.norm import NormContext
 from algorithm_translation.state.canonical import CanonicalState, collate
-from algorithm_translation.suite.rubber_ruler import psi_grid
 
 
 def encode_g(translator, state) -> np.ndarray:
@@ -22,9 +24,23 @@ def encode_g(translator, state) -> np.ndarray:
     return lat.global_vec[0].cpu().numpy()
 
 
+@lru_cache(maxsize=1024)
+def psi_grid(seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """``(t, psi(t))`` for a random strictly increasing ``psi`` with ``psi(0)=0`` and
+    ``psi(1)=1``: the normalized integral of ``exp`` of a cubic spline through 5-8
+    N(0, 1) knots (arXiv:2611.20440, Eq. 9)."""
+    rng = np.random.default_rng(np.random.SeedSequence([int(seed), 0xB0B]))
+    k = int(rng.integers(4, 8))
+    spline = CubicSpline(np.arange(k + 1) / k, rng.normal(size=k + 1), bc_type="not-a-knot")
+    t = np.linspace(0.0, 1.0, 2049)
+    dens = np.exp(spline(t))
+    cdf = np.concatenate(([0.0], np.cumsum(0.5 * (dens[1:] + dens[:-1]))))
+    return t, cdf / cdf[-1]
+
+
 def warp_values(state, seed: int):
     """A copy of ``state`` with its objective VALUE channel pushed through a
-    random strictly-increasing map (rubber-ruler psi, min-max normalized over the
+    random strictly-increasing map (``psi_grid``, min-max normalized over the
     state's own values). Positions and specifics are untouched: this isolates the
     encoder's sensitivity to monotone rescaling of fitness. NB only the shared
     value channel (+ best_y) is warped, not any value-like specific/aux field.

@@ -23,7 +23,6 @@ from algorithm_translation.seeding import Stream, derive_seed
 from algorithm_translation.state.schema import has_covariance
 from algorithm_translation.suite import IOHSuite, problem_dim
 from algorithm_translation.suite.mixtures import is_mixture
-from algorithm_translation.suite.rubber_ruler import base_problem
 from algorithm_translation.tracking import WandbLogger
 
 
@@ -254,14 +253,13 @@ def build_split(args) -> tuple[list[str], list[str]]:
     train_ids, test_ids = problem_sets(args)
 
     def count(ids) -> str:
-        return f"{len(ids)} ({sum(is_mixture(base_problem(i)) for i in ids)} mixtures)"
+        return f"{len(ids)} ({sum(is_mixture(i) for i in ids)} mixtures)"
 
     print(
         f"scenario={args.scenario}"
         + (f" ({args.split})" if args.scenario == "lopo" else "")
         + (f" fold {args.fold}/{args.n_folds}" if args.split == "cv" else "")
         + f" | problems: {count(train_ids)} train / {count(test_ids)} held-out"
-        + (", all rubber-ruler warped" if args.rubber_ruler else "")
     )
     return train_ids, test_ids
 

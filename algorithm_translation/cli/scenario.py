@@ -17,7 +17,6 @@ import argparse
 
 from algorithm_translation.suite.bbob_splits import SCENARIOS, problem_dim, scenario_split
 from algorithm_translation.suite.mixtures import add_mixtures
-from algorithm_translation.suite.rubber_ruler import add_rubber_ruler, base_problem
 
 
 def add_scenario_args(p: argparse.ArgumentParser, *, for_eval: bool = False) -> None:
@@ -78,15 +77,6 @@ def add_scenario_args(p: argparse.ArgumentParser, *, for_eval: bool = False) -> 
             "functions. 0.5 adds one mixture per BBOB problem",
         )
         p.add_argument("--mixture-seed", type=int, default=0, help="seed for the mixtures")
-        p.add_argument(
-            "--rubber-ruler",
-            action="store_true",
-            help="warp the objective values of every problem, training and held-out "
-            "(mixtures included), by its own random strictly-increasing map "
-            "(suite/rubber_ruler.py, arXiv:2611.20440 Eq. 9), so the policy cannot rely "
-            "on BBOB's value scale; the landscape and the optimum are unchanged. "
-            "Without it nothing is warped",
-        )
 
 
 def split_from_args(args) -> tuple[list[str], list[str]]:
@@ -110,24 +100,19 @@ _FIRST_TEST_MIXTURE = 50_000
 
 
 def augment(
-    ids: list[str], *, mixture_fraction: float, mixture_seed: int, rubber_ruler: bool, test: bool
+    ids: list[str], *, mixture_fraction: float, mixture_seed: int, test: bool
 ) -> list[str]:
     """The training or (``test``) held-out problems as they are run: mixtures of their
-    own functions added, then all of them warped."""
+    own functions added."""
     # Both sides are augmented alike, with random draws of their own.
     seed = [mixture_seed, 1] if test else mixture_seed
-    ids = add_mixtures(ids, mixture_fraction, seed, _FIRST_TEST_MIXTURE if test else 0)
-    return add_rubber_ruler(ids, seed=int(test)) if rubber_ruler else ids
+    return add_mixtures(ids, mixture_fraction, seed, _FIRST_TEST_MIXTURE if test else 0)
 
 
 def problem_sets(args) -> tuple[list[str], list[str]]:
     """The ``(train_ids, test_ids)`` a training run uses, augmented as its flags say."""
     train_ids, test_ids = split_from_args(args)
-    options = {
-        "mixture_fraction": args.mixture_fraction,
-        "mixture_seed": args.mixture_seed,
-        "rubber_ruler": args.rubber_ruler,
-    }
+    options = {"mixture_fraction": args.mixture_fraction, "mixture_seed": args.mixture_seed}
     return augment(train_ids, test=False, **options), augment(test_ids, test=True, **options)
 
 
@@ -149,17 +134,15 @@ def split_record(args, train_ids, test_ids) -> dict:
         "switch_cdb": args.switch_cdb,
         "mixture_fraction": args.mixture_fraction,
         "mixture_seed": args.mixture_seed,
-        "rubber_ruler": args.rubber_ruler,
     }
 
 
 def exclude_train_ids(ids, ckpt_split: dict | None) -> list[str]:
-    """Drop any problem the checkpoint was trained on, warped or not (warns if any
-    dropped)."""
+    """Drop any problem the checkpoint was trained on (warns if any dropped)."""
     if not ckpt_split:
         return list(ids)
-    train = {base_problem(i) for i in ckpt_split["train_ids"]}
-    kept = [i for i in ids if base_problem(i) not in train]
+    train = set(ckpt_split["train_ids"])
+    kept = [i for i in ids if i not in train]
     if len(kept) < len(ids):
         print(
             f"[split] dropped {len(ids) - len(kept)} problem(s) the model was "
@@ -178,6 +161,12 @@ def resolve_test_ids(args, ckpt_split: dict | None) -> list[str]:
     as the checkpoint's training problems were. In both cases anything in the
     checkpoint's train set is removed.
     """
+    # Ids of the removed rubber-ruler augmentation (warped objective values).
+    if ckpt_split and any(i.startswith("rr") for i in ckpt_split["train_ids"]):
+        raise SystemExit(
+            "this model was trained with --rubber-ruler, which was removed; retrain it "
+            "without the flag, or evaluate it with commit ab8f3b4"
+        )
     if args.scenario is None and ckpt_split:
         ids = list(ckpt_split["test_ids"])
         if args.dims:
@@ -194,6 +183,5 @@ def resolve_test_ids(args, ckpt_split: dict | None) -> list[str]:
                 test=True,
                 mixture_fraction=ckpt_split.get("mixture_fraction", 0.0),
                 mixture_seed=ckpt_split.get("mixture_seed", 0),
-                rubber_ruler=ckpt_split.get("rubber_ruler", False),
             )
     return exclude_train_ids(ids, ckpt_split)

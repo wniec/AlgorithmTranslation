@@ -51,7 +51,6 @@ from algorithm_translation.state.canonical import (
     to_canonical,
 )
 from algorithm_translation.suite import IOHSuite
-from algorithm_translation.suite.rubber_ruler import base_problem
 
 HANDOFFS = ("translated", "prior", "population", "cold")
 # Runs of one optimizer alone over the whole budget (no switch).
@@ -272,8 +271,7 @@ def play_episode(
 
 
 def function_label(problem_id: str) -> str:
-    """``f01`` ... ``f24`` for a BBOB problem, ``mix`` for a mixture, warped or not."""
-    problem_id = base_problem(problem_id)
+    """``f01`` ... ``f24`` for a BBOB problem, ``mix`` for a mixture."""
     if problem_id.startswith("bbob_f"):
         return f"f{int(problem_id[6:9]):02d}"
     return "mix" if problem_id.startswith("mabbob_") else "other"

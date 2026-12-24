@@ -66,7 +66,7 @@ COMMON_ARGS=(
   --n-workers 46 --reward-seeds 8 --ent-coef 1e-3
   --reward-mode relative --cov-rank 4
   --lr 3e-5 --std-lr-mult 5 --log-std-init -1.5
-  --zero-mean-init --mixture-fraction 0.9 --rubber-ruler
+  --zero-mean-init --mixture-fraction 0.9
   --group-size 8 --groups-per-update 230 --epochs 2 --minibatch-size 64 --target-kl 0.05
   --save-every 10 --eval-max-problems 60 --eval-reps 2
 )

@@ -6,6 +6,7 @@ import torch
 from algorithm_translation.cli.common import Checkpointer, build_split
 from algorithm_translation.cli.train import parse_args
 from algorithm_translation.rl.policy import TranslationPolicy
+from algorithm_translation.suite.mixtures import is_mixture
 
 
 class _Log:
@@ -37,7 +38,6 @@ def test_checkpoint_scores_held_out_and_held_in(tmp_path):
             "1",
             "--mixture-fraction",
             "0.5",
-            "--rubber-ruler",
         ]
     )
     train_ids, test_ids = build_split(args)
@@ -46,7 +46,7 @@ def test_checkpoint_scores_held_out_and_held_in(tmp_path):
     out = str(tmp_path / "m.pt")
     ckpt = Checkpointer(args, out, lambda: {"w": 1}, policy.translator, train_ids, test_ids, log)
     # Both sides are augmented alike, and scored as they are.
-    assert all(i.startswith("rr") for i in train_ids + test_ids)
+    assert all(any(map(is_mixture, ids)) for ids in (train_ids, test_ids))
     assert ckpt.train_ids == train_ids and ckpt.test_ids == test_ids
     ckpt(0)
     for scope in ("eval", "eval_train"):

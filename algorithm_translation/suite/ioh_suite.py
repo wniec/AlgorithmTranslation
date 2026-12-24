@@ -11,8 +11,7 @@ Vendored from DynamicAlgorithmSelection2 (das/env/ioh_suite.py).
 
 Problem IDs follow the format ``bbob_f{fid:03d}_i{iid:02d}_d{dim:02d}``, or
 ``mabbob_f..._s..._d..`` for a training mixture of BBOB functions
-(``suite/mixtures.py``), either optionally warped (``rr<seed>__<id>``,
-``suite/rubber_ruler.py``). Every problem knows its optimum.
+(``suite/mixtures.py``). Every problem knows its optimum.
 """
 
 from __future__ import annotations
@@ -22,11 +21,6 @@ import re
 import numpy as np
 
 from algorithm_translation.suite.mixtures import is_mixture, mixture_problem
-from algorithm_translation.suite.rubber_ruler import (
-    RubberRulerProblem,
-    is_rubber,
-    parse_rubber_id,
-)
 
 _ID_PATTERN = re.compile(r"^bbob_f(\d+)_i(\d+)_d(\d+)$")
 
@@ -76,10 +70,6 @@ class IOHSuite:
             String of the form ``bbob_f{fid:03d}_i{iid:02d}_d{dim:02d}``, or a
             mixture id (``suite.mixtures.mixture_id``).
         """
-        if is_rubber(problem_id):
-            base_id, _ = parse_rubber_id(problem_id)
-            base = self.get_problem(base_id)
-            return RubberRulerProblem.build(problem_id, base, self.get_problem)
         if is_mixture(problem_id):
             return IOHProblemWrapper(mixture_problem(problem_id))
         m = _ID_PATTERN.match(problem_id)

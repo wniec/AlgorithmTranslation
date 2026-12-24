@@ -10,7 +10,9 @@ import pytest
 from algorithm_translation.cli.scenario import (
     add_scenario_args,
     problem_sets,
+    resolve_test_ids,
     split_from_args,
+    split_record,
 )
 from algorithm_translation.models.prior import prior_native
 from algorithm_translation.rl.env import TranslationEnv
@@ -25,7 +27,6 @@ from algorithm_translation.suite.mixtures import (
     mixture_spec,
     parse_mixture_id,
 )
-from algorithm_translation.suite.rubber_ruler import rubber_id
 
 
 def _train_args(*argv):
@@ -100,14 +101,31 @@ def test_mixture_problem_has_a_valid_optimum():
 def test_every_kind_of_problem_knows_its_optimum():
     """AOCC needs it: finite, never beaten, and reached at the known best point."""
     suite = IOHSuite()
-    for base in (*(f"bbob_f{f:03d}_i03_d05" for f in range(1, 25)), mixture_id([4, 10], 0, 5)):
-        for pid in (base, rubber_id(base, 7)):
-            p = suite.get_problem(pid)
-            assert np.isfinite(p.optimum)
-            xs = np.random.default_rng(1).uniform(-5, 5, (50, 5))
-            assert min(p(x) for x in xs) >= p.optimum
-            x_opt = np.asarray(suite.get_problem(base)._p.optimum.x)
-            assert p(x_opt) == pytest.approx(p.optimum, abs=1e-6)
+    for pid in (*(f"bbob_f{f:03d}_i03_d05" for f in range(1, 25)), mixture_id([4, 10], 0, 5)):
+        p = suite.get_problem(pid)
+        assert np.isfinite(p.optimum)
+        xs = np.random.default_rng(1).uniform(-5, 5, (50, 5))
+        assert min(p(x) for x in xs) >= p.optimum
+        assert p(np.asarray(p._p.optimum.x)) == pytest.approx(p.optimum, abs=1e-6)
+
+
+def test_eval_follows_the_checkpoint():
+    args = _train_args("--dims", "2", "--mixture-fraction", "0.5")
+    args.switch_cdb = 1.0
+    train, test = problem_sets(args)
+    record = split_record(args, train, test)
+    p = argparse.ArgumentParser()
+    add_scenario_args(p, for_eval=True)
+    assert resolve_test_ids(p.parse_args([]), record) == test
+    # The same split rebuilt from the flags is augmented the same way.
+    assert resolve_test_ids(p.parse_args(["--scenario", "lopo", "-d", "2"]), record) == test
+    # A checkpoint from before the test side was augmented keeps its stored test set.
+    old = {**record, "test_ids": split_from_args(args)[1]}
+    assert resolve_test_ids(p.parse_args([]), old) == old["test_ids"]
+    # One trained on warped values (the removed --rubber-ruler) is refused.
+    warped = {**record, "train_ids": [f"rr00001__{i}" for i in train]}
+    with pytest.raises(SystemExit, match="rubber-ruler"):
+        resolve_test_ids(p.parse_args([]), warped)
 
 
 def test_bad_mixture_ids_are_rejected():

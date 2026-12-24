@@ -247,17 +247,11 @@ all 24 BBOB functions per call, about 35 µs per evaluation at D=10 against abou
 for a single function. `--max-problems` caps an evaluation (`hpc/post_training.sh`:
 1500, a seeded random sample).
 
-**Rubber ruler** (`--rubber-ruler`, off by default): warps the objective values of
-**every** problem, training and test, BBOB functions and mixtures alike, each by its own
-random strictly-increasing map (arXiv:2611.20440, Eq. 9; `suite/rubber_ruler.py`). The
-landscape, the ranking of points and the optimum stay the same; the value scale does not,
-so the policy cannot rely on it. It is applied after `--mixture-fraction` and does not
-change the share of mixtures. On a warped test set, final precision and ERT are measured
-on the warped values, so they are not comparable with published BBOB numbers.
-
-Both flags are given to `train` only and stored in the checkpoint; `uv run eval` follows
-them. A checkpoint from before they covered the test set keeps the plain BBOB test set
-stored in it, so its scores are not comparable with newer ones.
+The flag is given to `train` only and stored in the checkpoint; `uv run eval` follows it.
+A checkpoint from before it covered the test set keeps the plain BBOB test set stored in
+it, so its scores are not comparable with newer ones. Models trained with the removed
+`--rubber-ruler` (warped objective values) are refused; commit `ab8f3b4` can still
+evaluate them.
 
 **Autosave + evaluation**: every `--save-every` updates (default 1; 0
 disables) the weights are saved to `<out>_upd00001.pt`, `<out>_upd00002.pt`, ... and that checkpoint
