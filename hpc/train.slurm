@@ -32,7 +32,8 @@ if [[ -n "${SLURM_ARRAY_TASK_ID:-}" ]]; then
 fi
 # CV_FOLDS=k (exported by the submitting shell, e.g. hpc/sweeps/MADDE_CMAES_grid.sh)
 # makes the array a k-fold cross-validation over BBOB functions: task s trains
-# with --split cv on fold (s-1) mod k, so --array=1-k covers every fold once.
+# with --split cv on fold (s-1) mod k, so --array=1-k covers every fold once
+# and --array=1-(k*n) trains n different seeds on every fold (hpc/cv_array.sh).
 CV_ARGS=()
 if [[ -n "${CV_FOLDS:-}" && "${CV_FOLDS}" != 0 ]]; then
   [[ -n "${SLURM_ARRAY_TASK_ID:-}" ]] || {

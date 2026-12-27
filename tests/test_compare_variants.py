@@ -160,3 +160,29 @@ def test_cli_reference_section(tmp_path, monkeypatch):
     cv.main()
     assert "Versus the reference `ref`" in (out / "report.md").read_text()
     assert (out / "versus_reference.csv").exists()
+
+
+def test_seeds_of_a_fold_are_pooled_apart_from_the_folds(tmp_path):
+    """Two seeds on each of three folds, numbered as hpc/cv_array.sh does."""
+    folds = [range(1, 9), range(9, 17), range(17, 25)]
+    paths = [
+        _fold_csv(
+            tmp_path / f"a_s{s}.csv",
+            folds[(s - 1) % 3],
+            # folds differ by 0.1, the seeds of a fold by 0.02
+            lambda f, s=s: 0.1 * ((s - 1) % 3) + (0.02 if s > 3 else 0.0),
+            seed=(s - 1) % 3,
+        )
+        for s in range(1, 7)
+    ]
+    row = cv.summarize(cv.load(paths)).iloc[0]
+    assert (row["seeds"], row["folds"], row["problems"]) == (6, 3, 48)
+    assert row["gain_vs_prior"] == pytest.approx(0.11)
+    assert row["seed_sd"] == pytest.approx(0.02 / np.sqrt(2))
+    assert row["fold_sd"] == pytest.approx(0.1)
+    # One seed per fold: no estimate of the training randomness.
+    one = cv.summarize(cv.load(paths[:3])).iloc[0]
+    assert np.isnan(one["seed_sd"]) and one["fold_sd"] == pytest.approx(0.1)
+    # Seeds on one fixed split: no folds to compare.
+    fixed = cv.summarize(cv.load([paths[0], paths[3]])).iloc[0]
+    assert fixed["folds"] == 1 and np.isnan(fixed["fold_sd"]) and fixed["seed_sd"] > 0

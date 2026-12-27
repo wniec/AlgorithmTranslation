@@ -97,6 +97,55 @@ def test_zero_action_scores_exactly_the_training_baseline():
     }
 
 
+def _constant_action(translator, mean=0.0, factor=0.0, scale=0.0):
+    """Make the decoder emit the same numbers in each block, for every state."""
+    decoder = translator.decoder
+    decoder.zero_mean_init()
+    with torch.no_grad():
+        decoder.pd_head.bias.fill_(mean)
+        decoder.scalar_head.bias[0] = scale
+        if decoder.cov_rank:
+            decoder.factor_head.bias.fill_(factor)
+
+
+def test_correction_size_is_logged_apart_from_the_action():
+    D, R = 3, 2
+    translator = _policy(cov_rank=R).translator
+    _constant_action(translator, mean=1.0, factor=0.5)
+    row = _play(translator, 1, D).row
+    assert row["factor_rms"] == pytest.approx(0.5)
+    n = (3 + R) * D + 2
+    assert row["action_rms"] == pytest.approx(math.sqrt((3 * D + R * D * 0.25) / n))
+    assert row["cov_change"] > 0
+    assert heldout_metrics([row])["action/factor_rms"] == pytest.approx(0.5)
+
+    # The mean and the paths do not touch the covariance.
+    _constant_action(translator, mean=1.0)
+    row = _play(translator, 1, D).row
+    assert row["factor_rms"] == 0.0 and row["cov_change"] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_correction_size_without_a_factor():
+    """At rank 0 the scale still changes the covariance: g = 0.5 * 2 * scale."""
+    translator = _policy(cov_rank=0).translator
+    _constant_action(translator, scale=-0.7)
+    row = _play(translator, 1, 3).row
+    assert row["factor_rms"] == 0.0
+    assert row["cov_change"] == pytest.approx(1 - math.exp(-0.7), rel=1e-3)
+
+
+def test_correction_columns_only_where_the_target_has_them():
+    def columns(target):
+        translator = TranslationPolicy("PSO", target, hidden=16, n_layers=1).eval().translator
+        row = _play(translator, 1, 3).row
+        assert "action/rms" in heldout_metrics([row])
+        return {k for k in ("factor_rms", "cov_change") if k in row}
+
+    assert columns("AMALGAM") == {"factor_rms", "cov_change"}
+    assert columns("BOBYQA") == {"factor_rms"}  # a Hessian, no search covariance
+    assert columns("UMDA") == set()
+
+
 def test_aocc_win_rate_counts_ties_half_and_groups_by_function():
     rows = [
         _row("bbob_f001_i01_d10", 0.6, 0.5),  # win

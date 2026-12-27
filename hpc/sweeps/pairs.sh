@@ -3,6 +3,7 @@
 #
 #   hpc/sweeps/pairs.sh [sbatch options...]       3-fold CV over BBOB functions (--array=1-3)
 #   hpc/sweeps/pairs.sh --use-history
+#   SEEDS_PER_FOLD=3 hpc/sweeps/pairs.sh          three seeds on every fold (--array=1-9)
 #   CV_FOLDS=0 hpc/sweeps/pairs.sh --array=1-3    fixed easy split, three seeds
 #
 # Each pair's three runs are the folds of a 3-fold cross-validation (CV_FOLDS,

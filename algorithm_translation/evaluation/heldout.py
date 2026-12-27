@@ -50,6 +50,7 @@ from algorithm_translation.state.canonical import (
     native_pool,
     to_canonical,
 )
+from algorithm_translation.state.schema import Role, get_spec, has_covariance
 from algorithm_translation.suite import IOHSuite
 
 HANDOFFS = ("translated", "prior", "population", "cold")
@@ -103,6 +104,36 @@ def translate_with_action(
         rng = rng or np.random.default_rng(0)
         out = translator.hand_off(coords, batch, ctx, n_target, rng, pool)
     return out, coords[0].cpu().numpy()
+
+
+def correction_columns(
+    decoder, action: np.ndarray, dim: int, translated: dict, prior: dict
+) -> dict:
+    """How far the action changes the target's matrix, apart from the rest of the action.
+
+    * ``factor_rms``: RMS of the low-rank factor F alone, in action units like
+      ``action_rms``; 0 with ``--cov-rank 0``. For targets whose action has a factor.
+    * ``cov_change``: ``||Sigma - Sigma_0|| / ||Sigma_0||`` (Frobenius), the change of the
+      whole search covariance from the prior's by F, scale and blend together. It does
+      not depend on the rank's share of the action, so ranks can be compared. For
+      targets with a covariance.
+
+    ``translated`` and ``prior`` are the two hand-offs' native states."""
+    cols = {}
+    if decoder.prior is not None and decoder.prior.uses_factor:
+        cols["factor_rms"] = 0.0
+        end = 0
+        for name, shape in decoder.layout(dim, 1):
+            start, end = end, end + int(np.prod(shape))
+            if name == "cov_L":
+                cols["factor_rms"] = float(np.sqrt(np.mean(action[start:end] ** 2)))
+    if has_covariance(decoder.algo):
+        field = get_spec(decoder.algo).with_role(Role.COVARIANCE)
+        new, old = (
+            to_canonical(decoder.algo, n).specific[field.name].double() for n in (translated, prior)
+        )
+        cols["cov_change"] = float(torch.linalg.norm(new - old) / torch.linalg.norm(old))
+    return cols
 
 
 def _whole_budget(result: dict, probe, max_fe: int) -> dict:
@@ -258,6 +289,9 @@ def play_episode(
         # A policy collapsed to (or stuck at) the all-zero action shows here.
         "action_rms": float(np.sqrt(np.mean(action**2))),
         "action_max_abs": float(np.abs(action).max()),
+        **correction_columns(
+            translator.decoder, action, source_state.d, natives["translated"], natives["prior"]
+        ),
     }
     return Episode(
         row,
@@ -298,6 +332,8 @@ def heldout_metrics(rows) -> dict:
       half; ``tie_rate/aocc_vs_*`` the ties. This is what training optimizes.
     * ``by_fn/<fNN>/...``: ``reward/relative`` and ``win_rate/aocc_vs_prior``
       per BBOB function (``mix`` for mixtures).
+    * ``action/*``: size of the action; ``action/factor_rms`` and ``action/cov_change``
+      are the means of ``correction_columns``.
     """
     if not rows:
         return {"n_problems": 0}
@@ -334,6 +370,9 @@ def heldout_metrics(rows) -> dict:
     m["action/rms"] = float(column("action_rms").mean())
     m["action/max_abs"] = float(largest.max())
     m["action/nonzero_frac"] = float((largest > ACTION_ZERO_TOL).mean())
+    for name in ("factor_rms", "cov_change"):  # targets that have them
+        if name in rows[0]:
+            m[f"action/{name}"] = float(column(name).mean())
     return m
 
 

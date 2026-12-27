@@ -106,9 +106,9 @@ lines = [
     "# MADDE->CMAES cdb x rank grid\n",
     "Rows: training --switch-cdb; columns: --cov-rank. Each cell: mean AOCC gain of the "
     "translated hand-off over the prior (positive = learning helps), averaged over "
-    "held-out problems and seeds (folds), ± the standard deviation over seeds, and the "
-    "seeds that improved. Report the reference cell, provided it was fixed without "
-    "looking at held-out results. Picking the highest cell afterwards, on these same problems, would "
+    "held-out problems and seeds, ± the standard deviation between training seeds of one "
+    "fold (absent with one seed per fold), and the models that "
+    "improved. Report the reference cell, provided it was fixed without looking at held-out results. Picking the highest cell afterwards, on these same problems, would "
     "overstate it. Marks (5 % level, Holm-corrected; tests over BBOB functions):\n",
     "* `*` the gain over the prior is significant (`p_fn_holm`);",
     "* `▲` / `▼` significantly better / worse than the reference cell, marked `(ref)` "

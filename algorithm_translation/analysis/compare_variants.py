@@ -9,8 +9,14 @@
 A file name is ``<variant>_s<seed>``; without ``_s<seed>`` the seed is 42, the default
 of ``hpc/train.slurm``. Gains are AOCC differences (positive = the translated hand-off
 is better). Variants of one pair are comparable only on the same episodes, which is
-checked per training seed (with cross-validation each seed is a fold that holds out
-different functions, so only the variants of one seed share episodes).
+checked per training seed (with cross-validation different seeds can be different
+folds, which hold out different functions).
+
+Models of one variant that were tested on the same problems form a fold; a fixed split is
+one fold. ``seeds`` counts the trained models over all ``folds``. Two spreads of the gain
+are reported: ``seed_sd`` between the seeds of one fold (pooled over folds; empty with one
+seed per fold), which is training randomness, and ``fold_sd`` between the folds' means,
+which also contains how much their functions differ.
 
 Two Wilcoxon signed-rank tests of the gain over the prior, Holm-corrected over all
 rows: ``p_holm`` treats each held-out problem (averaged over seeds) as one sample;
@@ -159,6 +165,22 @@ def holm(p: np.ndarray) -> np.ndarray:
     return out
 
 
+def spread(g: pd.DataFrame) -> dict:
+    """Folds of one variant's models, and the spread of their mean gain over the prior
+    between the seeds of a fold (pooled) and between folds."""
+    models = g.groupby("train_seed").agg(
+        gain=("vs_prior", "mean"), problems=("problem_id", lambda ids: frozenset(ids))
+    )
+    folds = models.groupby("problems")["gain"]
+    dof = len(models) - folds.ngroups
+    squares = ((models["gain"] - folds.transform("mean")) ** 2).sum()
+    return {
+        "folds": folds.ngroups,
+        "seed_sd": np.sqrt(squares / dof) if dof else np.nan,
+        "fold_sd": folds.mean().std(ddof=1) if folds.ngroups > 1 else np.nan,
+    }
+
+
 def summarize(df: pd.DataFrame) -> pd.DataFrame:
     rows = []
     for (pair, variant, problem_set), g in df.groupby(["pair", "variant", "set"]):
@@ -166,15 +188,18 @@ def summarize(df: pd.DataFrame) -> pd.DataFrame:
         seeds = g.groupby("train_seed")["vs_prior"].mean()
         problems = g.groupby("problem_id")[["vs_prior", "vs_population"]].mean()
         by_fn = function_gains(g)
+        sd = spread(g)
         rows.append(
             {
                 "pair": pair,
                 "variant": variant,
                 "set": problem_set,
                 "seeds": len(seeds),
+                "folds": sd["folds"],
                 "problems": len(problems),
                 "gain_vs_prior": problems["vs_prior"].mean(),
-                "seed_sd": seeds.std(ddof=1) if len(seeds) > 1 else np.nan,
+                "seed_sd": sd["seed_sd"],
+                "fold_sd": sd["fold_sd"],
                 "seeds_improved": f"{(seeds > 0).sum()}/{len(seeds)}",
                 "functions_improved": f"{(by_fn > 0).sum()}/{len(by_fn)}" if bbob else "-",
                 "p_holm": p_value(problems["vs_prior"].to_numpy()),
@@ -309,9 +334,11 @@ def report(
         "prior. Targets without a prior (PSO) have the population-only hand-off as "
         "their prior, so there the two agree. `p_holm` tests the gain over the prior with "
         "each held-out problem as a sample (optimistic: problems of one function are "
-        "related), `p_fn_holm` with each function as a sample. `set`: the plain BBOB "
-        "problems and the mixtures of them are scored apart; mixtures blend the same few "
-        "functions, so they have no test or interval over functions.\n",
+        "related), `p_fn_holm` with each function as a sample. `seeds` counts the trained models; "
+        "`seed_sd` is the spread between seeds of the same fold (empty with one seed per "
+        "fold), `fold_sd` the spread between folds, which test different functions. `set`: the "
+        "plain BBOB problems and the mixtures of them are scored apart; mixtures blend the same "
+        "few functions, so they have no test or interval over functions.\n",
         markdown_table(summary),
     ]
     if versus_ref is not None and len(versus_ref):

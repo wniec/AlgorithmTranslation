@@ -5,10 +5,11 @@
 #
 #   hpc/sweeps/MADDE_CMAES_grid.sh [sbatch options...]
 #   DRY_RUN=1 hpc/sweeps/MADDE_CMAES_grid.sh              # list the cells, submit nothing
-#   CDB_VALUES="1 4 8" RANK_VALUES="2 4" hpc/sweeps/MADDE_CMAES_grid.sh --array=1-5
+#   CDB_VALUES="1 4 8" RANK_VALUES="2 4" hpc/sweeps/MADDE_CMAES_grid.sh --array=1-6
 #   hpc/sweeps/MADDE_CMAES_grid.sh --use-history          # with the evaluation history
 #
-# Cost: cells x seeds training jobs; the defaults are 6 x 5 x 3 = 90.
+# Cost: cells x folds x seeds per fold; the defaults are 6 x 5 x 3 x 1 = 90 jobs.
+# SEEDS_PER_FOLD=n (hpc/cv_array.sh) trains n seeds on every fold, n times the jobs.
 #
 # --use-history trains every run with the source's evaluation history as extra
 # encoder input; its runs are tagged _hist (e.g. ..._cdb4_rank2_hist_s1), so they
@@ -21,7 +22,7 @@
 # each function by a model that never trained on it. Every cell uses the same
 # folds, so cells stay comparable problem by problem. --array=1-CV_FOLDS by
 # default; CV_FOLDS=0 goes back to the pair's fixed lopo split with plain seeds.
-# Runs are named MADDE_CMAES_grpo_cdb<c>_rank<r>_s<seed> (seed s = fold s-1) and
+# Runs are named MADDE_CMAES_grpo_cdb<c>_rank<r>_s<seed> (fold (s-1) mod CV_FOLDS) and
 # saved to models/sweeps/MADDE_CMAES_grid/.
 #
 # The checkpoint evaluation in W&B and hpc/sweeps/MADDE_CMAES_grid_eval.sh both use
@@ -34,21 +35,20 @@ CDB_VALUES="${CDB_VALUES:-0.25 1 2 4 8 14}"
 # 0 = no covariance residual (the computed prior's covariance only).
 RANK_VALUES="${RANK_VALUES:-0 1 2 4 8}"
 
-sbatch_args=() extra=() suffix=""
+SBATCH_ARGS=() extra=() suffix=""
 for a in "$@"; do
   if [[ "${a}" == --use-history ]]; then
     extra=(--use-history) suffix="_hist"
   else
-    sbatch_args+=("${a}")
+    SBATCH_ARGS+=("${a}")
   fi
 done
 export CV_FOLDS="${CV_FOLDS:-3}"
-if [[ ! " ${sbatch_args[*]-} " =~ " --array" ]]; then
-  sbatch_args+=(--array=1-$(( CV_FOLDS > 0 ? CV_FOLDS : 3 )))
-elif [[ "${CV_FOLDS}" != 0 && ! " ${sbatch_args[*]} " =~ " --array=1-${CV_FOLDS} " ]]; then
-  echo "warning: with CV_FOLDS=${CV_FOLDS}, --array=1-${CV_FOLDS} runs each fold once;" \
-    "other arrays skip or repeat folds" >&2
-fi
+[[ "${CV_FOLDS}" == 0 ]] && SEEDS_PER_FOLD="${SEEDS_PER_FOLD:-3}"
+source hpc/cv_array.sh
+set_cv_array
+unset SEEDS_PER_FOLD   # the array is set; the pair runner must not read it again
+
 export MODEL_DIR="models/sweeps/MADDE_CMAES_grid"
 
 n=0
@@ -58,8 +58,8 @@ for c in ${CDB_VALUES}; do
     echo "== ${tag}: --switch-cdb ${c} --cov-rank ${r}"
     n=$((n + 1))
     [[ -n "${DRY_RUN:-}" ]] && continue
-    RUN_TAG="${tag}" hpc/pairs/MADDE_CMAES.sh "${sbatch_args[@]}" -- \
+    RUN_TAG="${tag}" hpc/pairs/MADDE_CMAES.sh "${SBATCH_ARGS[@]}" -- \
       --switch-cdb "${c}" --cov-rank "${r}" ${extra[@]+"${extra[@]}"}
   done
 done
-echo "${n} cell(s) x ${sbatch_args[*]} (CV_FOLDS=${CV_FOLDS}) -> ${MODEL_DIR}/${DRY_RUN:+ (dry run, nothing submitted)}"
+echo "${n} cell(s) x ${SBATCH_ARGS[*]} (CV_FOLDS=${CV_FOLDS}) -> ${MODEL_DIR}/${DRY_RUN:+ (dry run, nothing submitted)}"

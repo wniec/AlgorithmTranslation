@@ -282,6 +282,7 @@ Set `SLURM_PARTITION_NAME`, `SLURM_ACCOUNT_NAME` and, optionally,
 
 ```bash
 hpc/pairs/MADDE_CMAES.sh                  # one pair, 3-fold CV: runs _s1.._s3
+SEEDS_PER_FOLD=3 hpc/pairs/MADDE_CMAES.sh # 3 seeds on each of the 3 folds: _s1.._s9
 CV_FOLDS=0 hpc/pairs/MADDE_CMAES.sh       # fixed easy split, one run (seed 42)
 CV_FOLDS=0 hpc/pairs/MADDE_CMAES.sh --array=1-3   # fixed split, seeds 1-3
 hpc/sweeps/pairs.sh                       # every pair in hpc/pairs/
@@ -297,6 +298,13 @@ The pair runners cross-validate by default, like the grid sweep: with `CV_FOLDS=
 with `--split cv --fold <k-1>`, so a pair's three models together are tested on all
 24 functions, each by a model that never trained on it. `CV_FOLDS=0` restores the
 fixed `--split easy` (8 held-out functions).
+
+One model per fold cannot tell training randomness from differences between folds.
+`SEEDS_PER_FOLD=n` trains `n` models on every fold, all with different seeds: run `_s<k>`
+has seed `k` and fold `(k-1) mod CV_FOLDS`. It multiplies the number of jobs by `n`. To add
+seeds to finished runs, submit only the new ones, e.g. `--array=4-9`. The report averages
+each problem over its fold's seeds and gives the spread between seeds of one fold
+(`seed_sd`) and between folds (`fold_sd`) separately. The grid sweep takes it too.
 
 ## Evaluate (the headline metric)
 
@@ -378,6 +386,12 @@ pull the speedup towards 1. Use `--reps` for enough runs per function × dimensi
 CSVs saved before the `fe_<run>_<target>` columns existed have no ERT: re-run
 `uv run eval --save`. Older files call the population hand-off `lossy`; they are read
 as `population`.
+
+The size of the network's action is logged as `action/*` (per episode in the CSV, and at
+every autosave in W&B): `action/rms` over all its numbers, `action/factor_rms` over the
+covariance factor F alone (0 at `--cov-rank 0`), and `action/cov_change`, the relative change
+of the whole covariance, `||Sigma - Sigma_0|| / ||Sigma_0||`, by F, scale and blend together.
+Use the last one to compare ranks.
 
 `uv run eval --analyze DIR` writes the above to `DIR`, and to `DIR/behaviour` the
 output of `algorithm_translation/analysis/behaviour_analysis.py` on the same episodes (interactive HTML,
