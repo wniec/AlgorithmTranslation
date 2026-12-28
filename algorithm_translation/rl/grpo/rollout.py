@@ -35,7 +35,8 @@ def collect_group(
     candidates = policy.act_group(obs, cfg.group_size, seed)
     scored = [env.evaluate_action(native) for native in candidates.natives]
     parts: dict[str, list[float]] = defaultdict(list)
-    if len(env.reward_modes) > 1:
+    # Logged apart where the reward does not already show them.
+    if len(env.reward_modes) > 1 or env.loss_penalty != 1:
         for s in scored:
             for mode, value in s.components.items():
                 parts[mode].append(value)

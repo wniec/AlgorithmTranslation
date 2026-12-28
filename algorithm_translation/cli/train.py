@@ -32,6 +32,7 @@ from algorithm_translation.cli.common import (
     build_logger,
     build_split,
     check_covariance_args,
+    check_reward_args,
     warn_zero_mean_without_prior,
 )
 from algorithm_translation.cli.scenario import split_record
@@ -117,6 +118,7 @@ def parse_args(argv: list[str] | None = None):
     add_logging_args(p)
     args = p.parse_args(argv)
     check_covariance_args(p, args)
+    check_reward_args(p, args)
     if args.group_size < 2:
         p.error("--group-size must be >= 2 (advantages are relative to the group)")
     if args.eval_reps is not None and args.eval_reps < 1:

@@ -14,8 +14,9 @@ counterfactual baselines selected by the reward mode:
   same post-switch window;
 * ``mixed``      — alias for ``noswitch,relative``.
 
-A comma-separated list of modes sums their rewards. Each run's segment is scored
-by ``rl.reward.run_term`` (AOCC by default). Baselines do not depend on the
+A comma-separated list of modes sums their rewards. With ``loss_penalty`` > 1 a negative
+total (worse than the baseline) is multiplied by it (``penalize_loss``). Each run's
+segment is scored by ``rl.reward.run_term`` (AOCC by default). Baselines do not depend on the
 action, so they are computed once per (mode, seed) and cached: scoring several
 candidates from the same switch (GRPO) runs each counterfactual only once.
 """
@@ -60,6 +61,12 @@ def normalize_reward_modes(reward_mode: str | Sequence[str]) -> list[str]:
     return modes
 
 
+def penalize_loss(gain: float, penalty: float) -> float:
+    """``gain`` over the baseline, with a loss counted ``penalty`` times. Unlike the
+    baseline itself this does not cancel in GRPO's group-relative advantage."""
+    return penalty * gain if gain < 0 else gain
+
+
 @dataclass(frozen=True)
 class SwitchPoint:
     """The state of an episode at its switch."""
@@ -82,7 +89,8 @@ class SwitchPoint:
 @dataclass
 class ScoredAction:
     reward: float
-    components: dict[str, float]  # per-mode reward, each averaged over seeds
+    # Per-mode reward, each averaged over seeds, before any loss penalty.
+    components: dict[str, float]
 
 
 @dataclass
@@ -92,6 +100,7 @@ class SwitchScorer:
     seeds: list[int]  # post-switch seeds the reward is averaged over
     measure: str = "aocc"
     decades: float = 4.0
+    loss_penalty: float = 1.0
     _baselines: dict[tuple[str, int], float] = field(default_factory=dict, repr=False)
 
     # -- building blocks ------------------------------------------------- #
@@ -182,7 +191,8 @@ class SwitchScorer:
         The translated run is repeated over every seed in ``self.seeds``; under
         each seed it is paired with the baselines run under the same seed
         (common random numbers), and every mode's reward is averaged over seeds.
-        Modes are summed into the total reward."""
+        Modes are summed into the total reward, and ``loss_penalty`` applies to that
+        total: after the seed average, so it does not punish a single unlucky seed."""
         terms = []
         for seed in self.seeds:
             try:
@@ -209,4 +219,5 @@ class SwitchScorer:
             )
             for mode in self.modes
         }
-        return ScoredAction(reward=float(sum(components.values())), components=components)
+        gain = float(sum(components.values()))
+        return ScoredAction(penalize_loss(gain, self.loss_penalty), components)

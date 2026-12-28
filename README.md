@@ -188,6 +188,12 @@ uv run train PSO CMAES -d 2 3 5 --n-individuals 12 \
   Each non-`absolute` mode runs one extra counterfactual optimizer per step
   (~2× cost each). With several modes each one's mean is logged as
   `reward/<mode>`.
+
+  `--loss-penalty c` (default 1) makes the reward asymmetric: a negative reward, i.e.
+  a hand-off that does worse than the baseline on average over the `--reward-seeds`, is
+  multiplied by `c`. It trades some average gain for fewer harmful switches. Only the
+  training reward changes: the unpenalized gain is still logged as `reward/<mode>`, and
+  the evaluations do not use the penalty.
 - **Action**: the decoded target fields, with the covariance emitted in factor
   space → stays PSD. The policy (`TranslationPolicy`) puts a Gaussian over these
   coordinates. Its log-std is learned **per action segment** (e.g. CMA-ES's mean
@@ -211,7 +217,8 @@ advantage is its reward minus the group mean (Dr. GRPO: not divided by the
 group std, so low-signal groups give small gradients). Between-problem and
 seed variance cancel inside a group. The action-independent reward baselines
 (`noswitch` / `relative` / `coldtarget`) cancel exactly, so `--reward-mode` only
-affects what is logged; each baseline is run once per group and cached. The
+affects what is logged (unless `--loss-penalty` makes the reward depend on which side
+of the baseline a candidate falls); each baseline is run once per group and cached. The
 update is PPO's clipped surrogate over these advantages (`--epochs`, `--clip`), without
 a critic:
 

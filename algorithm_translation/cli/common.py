@@ -19,6 +19,7 @@ from algorithm_translation.cli.scenario import (
 from algorithm_translation.evaluation.heldout import evaluate_heldout
 from algorithm_translation.models.prior import COV_RESIDUALS, PRIORS, has_prior
 from algorithm_translation.rl.env import TranslationEnv
+from algorithm_translation.rl.scoring import normalize_reward_modes
 from algorithm_translation.seeding import Stream, derive_seed
 from algorithm_translation.state.schema import has_covariance
 from algorithm_translation.suite import IOHSuite, problem_dim
@@ -93,6 +94,22 @@ def add_env_args(p: argparse.ArgumentParser) -> None:
         "'mixed' is the alias for 'noswitch,relative'. Each non-absolute mode "
         "runs one extra counterfactual optimizer per step (~2x cost each).",
     )
+    p.add_argument(
+        "--loss-penalty",
+        type=float,
+        default=1.0,
+        help="asymmetric reward: multiply a negative reward (worse than the "
+        "--reward-mode baseline, averaged over --reward-seeds) by this, e.g. 2 makes a "
+        "loss count twice. 1 (default) = symmetric. Training only: evaluations and "
+        "the logged reward/<mode> stay unpenalized",
+    )
+
+
+def check_reward_args(p: argparse.ArgumentParser, args) -> None:
+    if not args.loss_penalty >= 1:
+        p.error("--loss-penalty must be >= 1")
+    if args.loss_penalty != 1 and "absolute" in normalize_reward_modes(args.reward_mode):
+        p.error("--loss-penalty needs a baseline to lose to, not --reward-mode absolute")
 
 
 def add_logging_args(p: argparse.ArgumentParser) -> None:
@@ -225,6 +242,7 @@ def build_envs(args, train_ids: list[str]) -> list[TranslationEnv]:
                 reward_seeds=args.reward_seeds,
                 reward_measure=args.reward_measure,
                 aocc_decades=args.aocc_decades,
+                loss_penalty=args.loss_penalty,
                 seed=derive_seed(args.seed, dim, Stream.ENV),
             )
         )

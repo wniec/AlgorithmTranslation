@@ -6,10 +6,13 @@ import math
 import numpy as np
 import pytest
 
+from algorithm_translation.cli.train import parse_args
 from algorithm_translation.rl.env import TranslationEnv
+from algorithm_translation.rl.grpo.config import GRPOConfig
+from algorithm_translation.rl.grpo.rollout import collect_group
 from algorithm_translation.rl.policy import TranslationPolicy
 from algorithm_translation.rl.reward import _REWARD_EPS, _log_scale, log_scaled_improvement
-from algorithm_translation.rl.scoring import normalize_reward_modes
+from algorithm_translation.rl.scoring import normalize_reward_modes, penalize_loss
 from algorithm_translation.suite import IOHSuite, build_problem_ids
 
 
@@ -111,6 +114,44 @@ def test_several_modes_sum_their_rewards():
     scored = env.evaluate_action(population_only(env.reset()))
     assert scored.components == single
     assert scored.reward == pytest.approx(sum(single.values()), abs=1e-12)
+
+
+def test_loss_penalty_scales_only_losses():
+    """The total is penalized after the seed average; the components stay raw."""
+    seen = set()
+    for episode in range(6):
+        scored = []
+        for penalty in (1.0, 2.0):
+            env = make_env(
+                reward_mode="noswitch", seed=5, reward_seeds=2, loss_penalty=penalty
+            )
+            scored.append(env.evaluate_action(population_only(env.reset(episode))))
+        plain, penalized = scored
+        assert penalized.components == plain.components
+        assert penalized.reward == plain.reward * (2.0 if plain.reward < 0 else 1.0)
+        seen.add(plain.reward < 0)
+    assert seen == {True, False}  # both sides were exercised
+    assert TranslationEnv(**env.spec()).loss_penalty == 2.0
+    with pytest.raises(ValueError):
+        make_env(loss_penalty=0.5)
+
+
+def test_raw_gain_is_logged_under_a_loss_penalty():
+    policy = TranslationPolicy("PSO", "CMAES", hidden=16, n_layers=1)
+    cfg = GRPOConfig(group_size=3)
+    assert collect_group(policy, [make_env(reward_mode="relative")], cfg, 0).parts == {}
+    env = make_env(reward_mode="relative", loss_penalty=2.0)
+    group = collect_group(policy, [env], cfg, 0)
+    raw = group.parts["relative"]
+    assert group.rewards.tolist() == [penalize_loss(g, 2.0) for g in raw]
+
+
+@pytest.mark.parametrize(
+    "argv", [["--loss-penalty", "0.5"], ["--loss-penalty", "2", "--reward-mode", "absolute"]]
+)
+def test_meaningless_loss_penalties_are_rejected(argv):
+    with pytest.raises(SystemExit):
+        parse_args(["MADDE", "CMAES", *argv])
 
 
 def test_normalize_reward_modes_parsing_and_validation():

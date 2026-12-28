@@ -54,7 +54,7 @@ class Group:
     actions: Tensor  # (k, A)
     log_probs: Tensor  # (k,) under the policy that sampled them
     rewards: Tensor  # (k,)
-    parts: dict[str, list[float]] = field(default_factory=dict)  # rewards per mode, if several
+    parts: dict[str, list[float]] = field(default_factory=dict)  # rewards per mode
 
 
 @dataclass

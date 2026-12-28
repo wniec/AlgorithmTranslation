@@ -48,6 +48,7 @@ class TranslationEnv:
         reward_seeds: int = 1,
         reward_measure: str = "aocc",
         aocc_decades: float = 4.0,
+        loss_penalty: float = 1.0,
         seed: int = 0,
     ):
         """
@@ -62,6 +63,8 @@ class TranslationEnv:
             segment) or ``endpoint`` (best-so-far improvement at its end).
         aocc_decades: how many decades below the gap at the switch earn full
             AOCC credit.
+        loss_penalty: factor on a negative reward, i.e. on doing worse than the
+            baseline (1: symmetric).
         """
         if not problem_ids:
             raise ValueError("problem_ids is empty")
@@ -69,6 +72,8 @@ class TranslationEnv:
             raise ValueError("reward_seeds must be >= 1")
         if reward_measure not in ("aocc", "endpoint"):
             raise ValueError(f"unknown reward_measure {reward_measure!r}")
+        if loss_penalty < 1:
+            raise ValueError("loss_penalty must be >= 1")
         self.algo_a = algo_a
         self.algo_b = algo_b
         self.problem_ids = problem_ids
@@ -81,6 +86,7 @@ class TranslationEnv:
         self.reward_seeds = int(reward_seeds)
         self.reward_measure = reward_measure
         self.aocc_decades = float(aocc_decades)
+        self.loss_penalty = float(loss_penalty)
         self.seed = seed
         self._next_episode = 0
         self.scorer: SwitchScorer | None = None  # of the current episode
@@ -123,6 +129,7 @@ class TranslationEnv:
             ],
             measure=self.reward_measure,
             decades=self.aocc_decades,
+            loss_penalty=self.loss_penalty,
         )
         return {"native": start.switch.source_native, "target_n": start.switch.n_handoff}
 
@@ -156,5 +163,6 @@ class TranslationEnv:
             "reward_seeds": self.reward_seeds,
             "reward_measure": self.reward_measure,
             "aocc_decades": self.aocc_decades,
+            "loss_penalty": self.loss_penalty,
             "seed": self.seed,
         }
