@@ -111,8 +111,9 @@ def correction_columns(
 ) -> dict:
     """How far the action changes the target's matrix, apart from the rest of the action.
 
-    * ``factor_rms``: RMS of the low-rank factor F alone, in action units like
-      ``action_rms``; 0 with ``--cov-rank 0``. For targets whose action has a factor.
+    * ``factor_rms``: RMS of the low-rank factor F alone (``spectral``: of its two
+      blocks), in action units like ``action_rms``; 0 with ``--cov-rank 0``.
+      For targets whose action has a factor.
     * ``cov_change``: ``||Sigma - Sigma_0|| / ||Sigma_0||`` (Frobenius), the change of the
       whole search covariance from the prior's by F, scale and blend together. It does
       not depend on the rank's share of the action, so ranks can be compared. For
@@ -123,10 +124,13 @@ def correction_columns(
     if decoder.prior is not None and decoder.prior.uses_factor:
         cols["factor_rms"] = 0.0
         end = 0
+        blocks = []
         for name, shape in decoder.layout(dim, 1):
             start, end = end, end + int(np.prod(shape))
-            if name == "cov_L":
-                cols["factor_rms"] = float(np.sqrt(np.mean(action[start:end] ** 2)))
+            if name.startswith("cov_"):
+                blocks.append(action[start:end])
+        if blocks:
+            cols["factor_rms"] = float(np.sqrt(np.mean(np.concatenate(blocks) ** 2)))
     if has_covariance(decoder.algo):
         field = get_spec(decoder.algo).with_role(Role.COVARIANCE)
         new, old = (

@@ -22,6 +22,7 @@ from torch import Tensor, nn
 
 from algorithm_translation.models.layers import MLP, DimAttention, ParticlePool
 from algorithm_translation.models.norm import NormContext
+from algorithm_translation.models.prior.residual import EigenFrame
 from algorithm_translation.state.canonical import HISTORY_X, HISTORY_Y, CanonicalState
 from algorithm_translation.state.schema import Struct, get_spec
 
@@ -30,6 +31,8 @@ from algorithm_translation.state.schema import Struct, get_spec
 class Latent:
     dim_tokens: Tensor  # (B, D, H)
     global_vec: Tensor  # (B, H)
+    # Principal axes of the target prior's covariance, for a decoder that acts along them.
+    frame: EigenFrame | None = None
 
 
 class StateEncoder(nn.Module):

@@ -85,13 +85,22 @@ For CMA-ES and BOBYQA (L-BFGS: only the two log-scales), the decoder head only p
 per-coordinate shift (mean / gradient), a low-rank factor added to the
 matrix (`--cov-rank`; PSD `F Fᵀ` for the covariance, signed `F·diag(+1, −1, …)·Fᵀ`
 for the Hessian, which may be indefinite, so it needs rank ≥ 2 to remove
-curvature; `--cov-residual reshape` lets a covariance be narrowed too, and
+curvature; `--cov-residual reshape` lets a covariance be narrowed too,
+`--cov-residual spectral` replaces the factor, see below, and
 `--cov-only` leaves everything but the covariance at the prior) and two global log-scale shifts (step size and blend /
 curvature scale and radius), i.e. `(1 + rank)·D + 2` numbers. For CMA-ES it
 also sets the two evolution paths, one more value per coordinate each: `p_s` in
 CMA-ES's whitened units and `p_c` in units of `C`'s per-coordinate std (both
 paths' stationary scales), so its action has `(3 + rank)·D + 2` numbers. A zero
 action reproduces the computed state, whose paths are zero.
+
+`--cov-residual spectral` (CMA-ES, AMaLGaM) decomposes the prior's covariance
+`C = U Λ Uᵀ` and decodes `C^½ exp(S) C^½` with `S = U diag(a) Uᵀ + diag(m)`: `a`
+stretches or narrows each principal axis and `m` each coordinate, which also rotates
+the axes. That is `2·D` numbers whatever `--cov-rank` is. Unlike `F Fᵀ`, which is the
+same for `F` and `−F` and so gives the mean of `F` no expected gradient at
+`--zero-mean-init`'s starting point, `S` is linear in the action. Axes with equal
+variance (the empty directions of an estimate from few points) share one value of `a`.
 
 A `Translator` is one direction, `A -> B`: an encoder of A's state and a decoder of
 B's. It reuses A's population and only decodes B's specific fields. It is trained
@@ -389,7 +398,7 @@ as `population`.
 
 The size of the network's action is logged as `action/*` (per episode in the CSV, and at
 every autosave in W&B): `action/rms` over all its numbers, `action/factor_rms` over the
-covariance factor F alone (0 at `--cov-rank 0`), and `action/cov_change`, the relative change
+covariance factor F alone (0 at `--cov-rank 0`; with `spectral`, over `a` and `m`), and `action/cov_change`, the relative change
 of the whole covariance, `||Sigma - Sigma_0|| / ||Sigma_0||`, by F, scale and blend together.
 Use the last one to compare ranks.
 

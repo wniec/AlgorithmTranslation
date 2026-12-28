@@ -118,8 +118,10 @@ def add_covariance_args(p: argparse.ArgumentParser) -> None:
         "--cov-residual",
         choices=COV_RESIDUALS,
         default="widen",
-        help="how the factor changes a search covariance: 'widen' only adds variance; "
-        "'reshape' can also narrow directions (needs --cov-rank >= 2 for that)",
+        help="how the action changes a search covariance: 'widen' only adds variance; "
+        "'reshape' can also narrow directions (needs --cov-rank >= 2 for that); 'spectral' "
+        "changes the variance along the prior's principal axes and along the coordinates "
+        "(2 numbers per dimension; the value of --cov-rank is not used)",
     )
     p.add_argument(
         "--cov-only",

@@ -89,7 +89,7 @@ class TranslationPolicy(nn.Module):
 
     # Where the D (dimension-token) axis sits inside each segment's shape, so a
     # per-dimension std broadcasts over the other (particle / rank / field) axes.
-    _D_AXIS: ClassVar[dict] = {"pd": 0, "cov_L": 0, "ppd": 1}
+    _D_AXIS: ClassVar[dict] = {"pd": 0, "cov_L": 0, "cov_eig": 0, "cov_diag": 0, "ppd": 1}
     _STD_DELTA = 1.0  # residual half-range in log-space: std in (e^-1, e^1) * base
 
     def action_std(self, z: Latent, n: int) -> Tensor:
@@ -105,7 +105,9 @@ class TranslationPolicy(nn.Module):
                 log_std = base + self._STD_DELTA * torch.tanh(self.std_global_head(z.global_vec))
                 parts.append(log_std.expand(B, math.prod(shape)))
                 continue
-            residual = torch.tanh(self.std_token_head(z.dim_tokens)[:, :, dim_col])  # (B, D)
+            # The D axis of "cov_eig" runs over principal axes, not coordinates.
+            tokens = z.frame.tokens(z.dim_tokens) if name == "cov_eig" else z.dim_tokens
+            residual = torch.tanh(self.std_token_head(tokens)[:, :, dim_col])  # (B, D)
             dim_col += 1
             view = [1] * len(shape)
             view[self._D_AXIS[name]] = D

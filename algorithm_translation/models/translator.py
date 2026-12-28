@@ -44,7 +44,9 @@ class Translator(nn.Module):
     def encode(self, state: CanonicalState, ctx: NormContext) -> Latent:
         if state.algo != self.algo_a:
             raise ValueError(f"translates {self.algo_a} states, got a {state.algo} state")
-        return self.encoder(state, ctx)
+        z = self.encoder(state, ctx)
+        z.frame = self.decoder.frame(state)
+        return z
 
     def build(self, coords: Tensor, state: CanonicalState, ctx: NormContext) -> CanonicalState:
         """The target state for action ``coords``, on ``state``'s population."""
