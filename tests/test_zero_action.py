@@ -1,5 +1,4 @@
-"""``--zero-mean-init``: the policy starts with an exactly-zero mean action (the
-computed prior for targets that have one) and still learns from there."""
+"""A zero action decodes to exactly the computed prior, and training starts near it."""
 
 import numpy as np
 import pytest
@@ -14,6 +13,12 @@ from algorithm_translation.rl.scoring import SwitchScorer
 from algorithm_translation.state.canonical import CanonicalState
 from algorithm_translation.suite import IOHSuite, build_problem_ids
 from algorithm_translation.train_loop import load_translator, make_checkpoint
+
+
+def _zero_policy(source, target, **kwargs):
+    policy = TranslationPolicy(source, target, n_layers=1, **kwargs)
+    policy.translator.decoder.zero_action()
+    return policy
 
 
 def _swarm(B=2, N=12, D=4, seed=0):
@@ -33,7 +38,7 @@ def _swarm(B=2, N=12, D=4, seed=0):
 
 def test_mean_action_is_exactly_zero_for_every_target():
     for target in ("PSO", *sorted(PRIORS)):
-        ac = TranslationPolicy("PSO", target, hidden=32, n_layers=1, zero_mean_init=True)
+        ac = _zero_policy("PSO", target, hidden=32)
         s = _swarm()
         ctx = NormContext.from_shared(s.positions, s.values)
         z = ac.translator.encode(s, ctx)
@@ -47,7 +52,7 @@ def test_mean_action_is_exactly_zero_for_every_target():
 
 def test_deterministic_translation_is_the_prior():
     for target in sorted(PRIORS):
-        ac = TranslationPolicy("PSO", target, hidden=32, n_layers=1, zero_mean_init=True).eval()
+        ac = _zero_policy("PSO", target, hidden=32).eval()
         s = _swarm()
         ctx = NormContext.from_shared(s.positions, s.values)
         with torch.no_grad():
@@ -58,8 +63,8 @@ def test_deterministic_translation_is_the_prior():
 
 
 def test_madde_zero_action_scores_exactly_the_baseline():
-    """SPSO -> MADDE: the reward of an untrained zero-mean policy is 0."""
-    policy = TranslationPolicy("SPSO", "MADDE", hidden=16, n_layers=1, zero_mean_init=True)
+    """SPSO -> MADDE: the reward of a zero action is 0."""
+    policy = _zero_policy("SPSO", "MADDE", hidden=16)
     env = TranslationEnv(
         "SPSO",
         "MADDE",
@@ -90,9 +95,11 @@ def test_a_madde_model_from_before_its_prior_is_refused(tmp_path):
         load_translator(str(path))
 
 
-def test_training_moves_the_mean_away_from_zero():
+def test_training_moves_the_mean():
     torch.manual_seed(0)
-    ac = TranslationPolicy("PSO", "CMAES", hidden=16, n_layers=1, zero_mean_init=True)
+    ac = TranslationPolicy("PSO", "CMAES", hidden=16, n_layers=1)
+    head = ac.translator.decoder.pd_head.weight
+    before = head.detach().clone()
     env = TranslationEnv(
         "PSO",
         "CMAES",
@@ -114,5 +121,4 @@ def test_training_moves_the_mean_away_from_zero():
         log_every=0,
     )
     train_grpo(ac, [env], cfg)
-    dec = ac.translator.decoder
-    assert dec.pd_head.weight.abs().max() > 0
+    assert not torch.equal(head, before)

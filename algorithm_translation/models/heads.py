@@ -140,13 +140,10 @@ class StateDecoder(nn.Module):
             last.weight.data.mul_(0.01)
 
     @torch.no_grad()
-    def zero_mean_init(self):
-        """Zero the output layer of every action-mean head, so the mean action
-        is exactly 0 for every state. For a target with a computed prior that
-        is the prior itself; for one without, it is whatever an all-zero action
-        decodes to (e.g. PSO: zero velocity, personal bests at the population
-        centre). The output layers still get gradients, so training proceeds
-        as usual; the layers before them start learning one step later."""
+    def zero_action(self):
+        """Zero every output layer, so the mean action is exactly 0 for every state:
+        the computed prior, for a target that has one. A reference for probes and
+        tests; training starts from ``_small_init``."""
         for last in self._last_layers():
             last.weight.zero_()
             last.bias.zero_()

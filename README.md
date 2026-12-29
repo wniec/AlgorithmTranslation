@@ -7,7 +7,7 @@ algorithm gets the current points, but not what the old one had learned about th
 problem. This project computes a warm start for the new optimizer from the old one's
 state, and trains a network with reinforcement learning to correct it.
 
-![Overview: the source run is stopped, a warm start for the target is computed, and a network corrects it](overview.png)
+![Overview: the source run is stopped, a warm start for the target is computed, and a network corrects it](docs/images/overview.png)
 
 1. **Source run.** Optimizer *A* runs until the switch.
 2. **Computed warm start.** *B*'s state is estimated from *A*'s state with a fixed
@@ -80,7 +80,7 @@ adds anything to what can be computed without it.
 | [Evaluation and analysis](docs/evaluation.md) | metrics, every figure and table, what to report |
 | [Slurm cluster](docs/cluster.md) | job scripts, cross-validation, sweeps |
 
-The figures in `docs/images` are drawn by `docs/figures.py`.
+The figures in `docs/images`, except `overview.png`, are drawn by `docs/figures.py`.
 
 <details>
 <summary>Code layout</summary>

@@ -27,13 +27,11 @@ from algorithm_translation.cli.common import (
     add_env_args,
     add_logging_args,
     add_runtime_args,
-    add_zero_mean_arg,
     build_envs,
     build_logger,
     build_split,
     check_covariance_args,
     check_reward_args,
-    warn_zero_mean_without_prior,
 )
 from algorithm_translation.cli.scenario import split_record
 from algorithm_translation.rl.grpo import GRPOConfig, train_grpo
@@ -62,7 +60,6 @@ def parse_args(argv: list[str] | None = None):
         "(10*D of its evaluation history), not only its current state",
     )
     p.add_argument("--log-std-init", type=float, default=0.0)
-    add_zero_mean_arg(p)
     p.add_argument(
         "--std-lr-mult",
         type=float,
@@ -139,7 +136,6 @@ def main(argv: list[str] | None = None):
         f"| device={args.device}"
     )
 
-    warn_zero_mean_without_prior(args)
     policy = TranslationPolicy(
         args.algo_a,
         args.algo_b,
@@ -150,7 +146,6 @@ def main(argv: list[str] | None = None):
         cov_only=args.cov_only,
         use_history=args.use_history,
         log_std_init=args.log_std_init,
-        zero_mean_init=args.zero_mean_init,
     )
     cfg = GRPOConfig(
         updates=args.updates,

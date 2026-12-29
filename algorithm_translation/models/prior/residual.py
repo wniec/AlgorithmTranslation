@@ -15,7 +15,7 @@
   ``--cov-rank``.
 
 ``widen`` and ``reshape`` are even in ``F`` (``F`` and ``-F`` give the same matrix), so
-at ``F = 0``, where ``--zero-mean-init`` starts, the expected policy gradient on the
+at ``F = 0``, close to where training starts, the expected policy gradient on the
 mean of ``F`` is zero. ``S`` is linear in the ``spectral`` action, so its is not.
 
 A zero action leaves the covariance exactly unchanged in all of them.

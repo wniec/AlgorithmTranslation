@@ -16,7 +16,7 @@ Answers two questions about a plateau:
 
 Rewards use ``--reward-mode`` (default ``relative``: the candidate's AOCC minus
 the prior hand-off's, as in training). Without ``--model`` the policy is the
-untrained zero-mean one (the prior itself), with ``--log-std-init`` noise.
+untrained one with a zero mean action (the prior itself), with ``--log-std-init`` noise.
 
     python -m algorithm_translation.cli.headroom MADDE CMAES --model m.pt \\
         --dims 10 --fe-multiplier 1000 --switch-cdb 14 --workers 30
@@ -56,15 +56,16 @@ def _spearman(a, b) -> float:
 def _build_policy(args) -> TranslationPolicy:
     if args.model is not None:
         return load_policy(args.model)
-    return TranslationPolicy(
+    policy = TranslationPolicy(
         args.algo_a,
         args.algo_b,
         cov_rank=args.cov_rank,
         cov_residual=args.cov_residual,
         cov_only=args.cov_only,
         log_std_init=args.log_std_init,
-        zero_mean_init=True,
-    ).eval()
+    )
+    policy.translator.decoder.zero_action()  # probe around the prior itself
+    return policy.eval()
 
 
 def _probe(payload) -> dict | None:

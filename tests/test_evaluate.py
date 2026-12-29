@@ -69,7 +69,8 @@ def test_zero_action_scores_exactly_the_training_baseline():
     """With a zero action the translated hand-off is the prior, so the eval's
     ``reward/relative`` (the training reward under --reward-mode relative) is
     exactly 0 and every AOCC comparison against the prior is a tie."""
-    translator = _policy(zero_mean_init=True).translator
+    translator = _policy().translator
+    translator.decoder.zero_action()
     rows = []
     for idx, f in enumerate((1, 10)):
         row = _play(translator, f, 3, problem_idx=idx).row
@@ -100,7 +101,7 @@ def test_zero_action_scores_exactly_the_training_baseline():
 def _constant_action(translator, mean=0.0, factor=0.0, scale=0.0):
     """Make the decoder emit the same numbers in each block, for every state."""
     decoder = translator.decoder
-    decoder.zero_mean_init()
+    decoder.zero_action()
     with torch.no_grad():
         decoder.pd_head.bias.fill_(mean)
         decoder.scalar_head.bias[0] = scale

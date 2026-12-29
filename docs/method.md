@@ -101,7 +101,7 @@ action reproduces the computed state, whose paths are zero.
 stretches or narrows each principal axis and `m` each coordinate, which also rotates
 the axes. That is `2·D` numbers whatever `--cov-rank` is. Unlike `F Fᵀ`, which is the
 same for `F` and `−F` and so gives the mean of `F` no expected gradient at
-`--zero-mean-init`'s starting point, `S` is linear in the action. Axes with equal
+`F = 0`, close to where training starts, `S` is linear in the action. Axes with equal
 variance (the empty directions of an estimate from few points) share one value of `a`.
 
 ## Network

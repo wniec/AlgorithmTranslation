@@ -17,7 +17,7 @@ from algorithm_translation.cli.scenario import (
     problem_sets,
 )
 from algorithm_translation.evaluation.heldout import evaluate_heldout
-from algorithm_translation.models.prior import COV_RESIDUALS, PRIORS, has_prior
+from algorithm_translation.models.prior import COV_RESIDUALS
 from algorithm_translation.rl.env import TranslationEnv
 from algorithm_translation.rl.scoring import normalize_reward_modes
 from algorithm_translation.seeding import Stream, derive_seed
@@ -156,25 +156,6 @@ def check_covariance_args(p: argparse.ArgumentParser, args) -> None:
         p.error(f"--cov-only / --cov-residual need a target with a covariance, not {args.algo_b}")
     if args.cov_rank < 1:
         p.error("--cov-only / --cov-residual need --cov-rank >= 1")
-
-
-def add_zero_mean_arg(p: argparse.ArgumentParser) -> None:
-    p.add_argument(
-        "--zero-mean-init",
-        action="store_true",
-        help="start the policy's mean action at exactly 0 (the computed prior, for "
-        "targets that have one: " + ", ".join(sorted(PRIORS)) + "); by default "
-        "it starts near 0 (output layers scaled by 0.01)",
-    )
-
-
-def warn_zero_mean_without_prior(args) -> None:
-    """A zero action is a sensible start only for targets with a computed prior."""
-    if args.zero_mean_init and not has_prior(args.algo_b):
-        print(
-            f"[zero-mean-init] {args.algo_b} has no computed prior: its zero action is the "
-            "raw decoder's zero (e.g. PSO: personal bests at the population centre)"
-        )
 
 
 def add_checkpoint_args(p: argparse.ArgumentParser) -> None:

@@ -65,14 +65,11 @@ class TranslationPolicy(nn.Module):
         *,
         hidden: int = 64,
         log_std_init: float = -1.0,
-        zero_mean_init: bool = False,
         **architecture,
     ):
         """``architecture``: the remaining ``Translator`` options."""
         super().__init__()
         self.translator = Translator(algo_a, algo_b, hidden=hidden, **architecture)
-        if zero_mean_init:  # start exactly at the zero action (the prior, if any)
-            self.translator.decoder.zero_mean_init()
         # One base log-std per action segment. A single scalar would force one
         # exploration scale onto fields of very different magnitude (CMA-ES's mean
         # shift vs. its covariance factor); one per element is impossible, since the

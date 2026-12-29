@@ -68,10 +68,7 @@ uv run train PSO CMAES -d 2 3 5 --n-individuals 12 \
 ### Starting point
 
 The action mean starts near 0 (the decoder's output layers are scaled by 0.01),
-i.e. near the computed prior for targets that have one. `--zero-mean-init` makes it
-exactly 0, so the initial deterministic translation is the prior itself. For targets
-without a prior (PSO) a zero action is only the raw decoder's zero, and the
-trainer prints a warning.
+i.e. near the computed prior for targets that have one.
 
 ## GRPO
 
