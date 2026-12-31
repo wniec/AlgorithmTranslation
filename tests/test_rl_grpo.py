@@ -2,6 +2,7 @@
 update's minibatches, and training runs that a seed fully determines."""
 
 import copy
+import itertools
 import math
 
 import numpy as np
@@ -15,7 +16,8 @@ from algorithm_translation.rl.grpo import (
     train_grpo,
     update,
 )
-from algorithm_translation.rl.policy import TranslationPolicy
+from algorithm_translation.rl.policy import TranslationPolicy, _ctx
+from algorithm_translation.state.canonical import collate
 from tests.test_rl_env import make_env
 
 SMALL = {
@@ -154,3 +156,47 @@ def test_target_kl_stops_after_an_epoch():
     row = train_grpo(_policy(), [make_env()], cfg).history[0]
     assert row["kl_early_stop"] == 0.0 and row["epochs_run"] == 4
     assert all(f"approx_kl/epoch{e}" in row for e in range(4))
+
+
+def test_std_ceiling_and_lr_factor_schedules():
+    from algorithm_translation.rl.grpo.config import lr_factor, std_ceiling
+
+    assert std_ceiling(0, 5, -1.5, -3.0) == -1.5
+    assert std_ceiling(4, 5, -1.5, -3.0) == -3.0
+    assert std_ceiling(2, 5, -1.5, -3.0) == pytest.approx(-2.25)
+    f = [lr_factor(u, 11, 0.1, 0.5) for u in range(11)]
+    assert f[:6] == [1.0] * 6  # constant over the first half
+    assert f[-1] == pytest.approx(0.1)
+    assert all(a >= b for a, b in itertools.pairwise(f))
+
+
+def test_log_std_ceiling_caps_the_std_and_travels_in_the_state_dict():
+    policy = TranslationPolicy("PSO", "CMAES", hidden=16, n_layers=1, log_std_init=-1.0)
+    policy.set_log_std_max(-2.0)
+    assert torch.all(policy.log_std <= -2.0)
+    with torch.no_grad():  # a residual that pushes the std up is capped too
+        policy.std_token_head.bias.fill_(5.0)
+    obs = make_env().reset()
+    batch = collate([policy.source_state(obs)])
+    z = policy.translator.encode(batch, _ctx(batch))
+    assert torch.all(policy.action_std(z, batch.n) <= math.exp(-2.0) + 1e-6)
+    copy_ = TranslationPolicy("PSO", "CMAES", hidden=16, n_layers=1)
+    copy_.load_state_dict(policy.state_dict())
+    assert float(copy_.log_std_max) == -2.0
+    old = {k: v for k, v in policy.state_dict().items() if k != "log_std_max"}
+    copy_.load_state_dict(old)  # a checkpoint from before the ceiling
+    assert math.isinf(float(copy_.log_std_max))
+
+
+def test_schedules_in_training():
+    cfg = GRPOConfig(**{**SMALL, "updates": 3, "lr": 1e-4, "log_std_final": -2.5, "lr_final": 1e-5})
+    policy = TranslationPolicy("PSO", "CMAES", hidden=16, n_layers=1, log_std_init=-1.0)
+    log = train_grpo(policy, [make_env()], cfg)
+    caps = [row["policy_std_cap"] for row in log.history]
+    lrs = [row["lr"] for row in log.history]
+    assert caps == pytest.approx([math.exp(-1.0), math.exp(-1.75), math.exp(-2.5)])
+    assert lrs[0] == pytest.approx(1e-4) and lrs[-1] == pytest.approx(1e-5)
+    for row, cap in zip(log.history, caps, strict=True):
+        assert row["policy_std_max"] <= cap + 1e-6
+    plain = train_grpo(_policy(), [make_env()], GRPOConfig(**SMALL)).history[0]
+    assert "policy_std_cap" not in plain and "lr" not in plain

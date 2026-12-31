@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 
 import numpy as np
 import torch
 from tqdm import tqdm
 
-from algorithm_translation.rl.grpo.config import Group, GRPOConfig, GRPOLog
+from algorithm_translation.rl.grpo.config import (
+    Group,
+    GRPOConfig,
+    GRPOLog,
+    lr_factor,
+    std_ceiling,
+)
 from algorithm_translation.rl.grpo.rollout import GroupCollector
 from algorithm_translation.rl.grpo.update import update
 from algorithm_translation.rl.policy import TranslationPolicy
@@ -47,12 +54,28 @@ def train_grpo(
         ],
         lr=cfg.lr,
     )
+    base_lrs = [g["lr"] for g in opt.param_groups]
+    # The ceiling starts at the initial base log-std, so update 0 is unchanged.
+    std_start = float(policy.log_std.detach().max())
     log = GRPOLog()
     with GroupCollector(policy, envs, cfg) as collector:
         pbar = tqdm(range(cfg.updates), desc="training", unit="upd", dynamic_ncols=True)
         for u in pbar:
+            # Both schedules move before the rollout, so its samples, their stored
+            # log-probabilities and the update all use the same ceiling and lr.
+            schedule = {}
+            if cfg.log_std_final is not None:
+                cap = std_ceiling(u, cfg.updates, std_start, cfg.log_std_final)
+                policy.set_log_std_max(cap)
+                schedule["policy_std_cap"] = math.exp(cap)
+            if cfg.lr_final is not None:
+                factor = lr_factor(u, cfg.updates, cfg.lr_final / cfg.lr, cfg.lr_decay_start)
+                for g, base in zip(opt.param_groups, base_lrs, strict=True):
+                    g["lr"] = base * factor
+                schedule["lr"] = opt.param_groups[0]["lr"]
             groups = collector.collect()
             m = {**update(policy, opt, groups, cfg, update_idx=u), **rollout_metrics(groups)}
+            m.update(schedule)
             m["update"] = u
             log.history.append(m)
             if log_fn is not None:
@@ -70,6 +93,8 @@ def train_grpo(
                     f"| pi {m['policy_loss']:.4f} | kl {m['approx_kl']:.4f} "
                     f"| clip {m['clip_frac']:.3f} | epochs {m['epochs_run']} "
                     f"| std {m['policy_std']:.4f}"
+                    + (f" (cap {m['policy_std_cap']:.4f})" if "policy_std_cap" in m else "")
+                    + (f" | lr {m['lr']:.2e}" if "lr" in m else "")
                 )
             if on_update is not None:
                 on_update(u)

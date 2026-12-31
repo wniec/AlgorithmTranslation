@@ -66,6 +66,15 @@ def parse_args(argv: list[str] | None = None):
         default=30.0,
         help="log_std gets its own Adam param group at lr * std-lr-mult",
     )
+    p.add_argument(
+        "--log-std-final",
+        type=float,
+        default=None,
+        help="anneal exploration: cap every log-std with a ceiling that falls linearly "
+        "from --log-std-init (first update) to this value (last update), e.g. -3.0. "
+        "It moves between updates, so it uses none of the clip/KL budget; the learned "
+        "std can still go lower. Default: no ceiling",
+    )
     # GRPO
     p.add_argument("--updates", type=int, default=100)
     p.add_argument(
@@ -110,6 +119,20 @@ def parse_args(argv: list[str] | None = None):
         help=">1 collects groups in that many processes; the result does not depend on it",
     )
     p.add_argument("--lr", type=float, default=1e-4)
+    p.add_argument(
+        "--lr-final",
+        type=float,
+        default=None,
+        help="decay the lr along a cosine to this value at the last update, starting at "
+        "--lr-decay-start; the log_std group (lr * --std-lr-mult) decays by the same "
+        "factor. Default: constant lr",
+    )
+    p.add_argument(
+        "--lr-decay-start",
+        type=float,
+        default=0.5,
+        help="fraction of the updates after which --lr-final's decay starts (default 0.5)",
+    )
     add_runtime_args(p)
     add_checkpoint_args(p)
     add_logging_args(p)
@@ -120,6 +143,12 @@ def parse_args(argv: list[str] | None = None):
         p.error("--group-size must be >= 2 (advantages are relative to the group)")
     if args.eval_reps is not None and args.eval_reps < 1:
         p.error("--eval-reps must be >= 1")
+    if args.log_std_final is not None and not args.log_std_final < args.log_std_init:
+        p.error("--log-std-final must be below --log-std-init: the ceiling only falls")
+    if args.lr_final is not None and not 0 < args.lr_final <= args.lr:
+        p.error("--lr-final must be in (0, --lr]")
+    if not 0 <= args.lr_decay_start < 1:
+        p.error("--lr-decay-start must be in [0, 1)")
     return args
 
 
@@ -158,6 +187,9 @@ def main(argv: list[str] | None = None):
         ent_coef=args.ent_coef,
         lr=args.lr,
         std_lr_mult=args.std_lr_mult,
+        log_std_final=args.log_std_final,
+        lr_final=args.lr_final,
+        lr_decay_start=args.lr_decay_start,
         device=args.device,
         seed=args.seed,
         n_workers=args.n_workers,

@@ -7,7 +7,7 @@
 #SBATCH --ntasks=1                     # one training process; parallelism is via --n-workers, not MPI
 #SBATCH --cpus-per-task=48             # 46 rollout workers + main + headroom; keep >= (--n-workers + 1)
 #SBATCH --mem-per-cpu=2G
-#SBATCH --time=48:00:00                # 120 updates; adjust to your measured s/upd (watch the tqdm bar)
+#SBATCH --time=72:00:00                # 120 updates; adjust to your measured s/upd (watch the tqdm bar)
 #SBATCH --output=logs/%x-%j.out
 #SBATCH --error=logs/%x-%j.err
 
@@ -67,6 +67,7 @@ COMMON_ARGS=(
   --n-workers 46 --reward-seeds 8 --ent-coef 1e-3
   --reward-mode relative --cov-rank 4
   --lr 3e-5 --std-lr-mult 5 --log-std-init -1.5
+  --log-std-final -3.0 --lr-final 5e-6 --lr-decay-start 0.5
   --mixture-fraction 0.9
   --group-size 8 --groups-per-update 230 --epochs 2 --minibatch-size 64 --target-kl 0.05
   --save-every 10 --eval-max-problems 60 --eval-reps 2

@@ -83,6 +83,21 @@ class TranslationPolicy(nn.Module):
         n_dim_seg = sum(name != "scalar" for name in names)
         self.std_token_head = _zero_linear(hidden, n_dim_seg) if n_dim_seg else None
         self.std_global_head = _zero_linear(hidden, 1) if "scalar" in names else None
+        # Ceiling on every coordinate's log-std (GRPOConfig.log_std_final), +inf when
+        # off. A buffer, so the rollout workers get it with the weights.
+        self.register_buffer("log_std_max", torch.tensor(float("inf")))
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        """Checkpoints from before the log-std ceiling load without one."""
+        state_dict.setdefault(f"{prefix}log_std_max", torch.tensor(float("inf")))
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+
+    @torch.no_grad()
+    def set_log_std_max(self, value: float) -> None:
+        """Cap every log-std at ``value``, the per-segment bases included, so they
+        start from the cap if it is later raised or removed."""
+        self.log_std_max.fill_(float(value))
+        self.log_std.clamp_(max=float(value))
 
     # Where the D (dimension-token) axis sits inside each segment's shape, so a
     # per-dimension std broadcasts over the other (particle / rank / field) axes.
@@ -110,7 +125,8 @@ class TranslationPolicy(nn.Module):
             view[self._D_AXIS[name]] = D
             log_std = (base + self._STD_DELTA * residual).reshape(B, *view)
             parts.append(log_std.expand(B, *shape).reshape(B, -1))
-        return torch.cat(parts, dim=-1).exp()
+        # The ceiling also caps the per-dimension residual on top of the base.
+        return torch.minimum(torch.cat(parts, dim=-1), self.log_std_max).exp()
 
     def _distribution(self, batch: CanonicalState, ctx: NormContext) -> Normal:
         z = self.translator.encode(batch, ctx)

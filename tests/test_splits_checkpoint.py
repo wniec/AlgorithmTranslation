@@ -174,6 +174,8 @@ def test_train_autosaves_and_evaluates_heldout(tmp_path):
         for key, value in state_dict.items():
             base = "translator." if key.startswith("translator.") else ""
             head, *rest = key.removeprefix(base).split(".")
+            if head == "log_std_max":  # newer than that format, which never had it
+                continue
             group, used, unused = names[head]
             for algo, v in ((used, value), (unused, torch.zeros(1))):
                 result[base + ".".join([group, algo, *rest])] = v
