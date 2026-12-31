@@ -65,7 +65,9 @@ def train_grpo(
             # log-probabilities and the update all use the same ceiling and lr.
             schedule = {}
             if cfg.log_std_final is not None:
-                cap = std_ceiling(u, cfg.updates, std_start, cfg.log_std_final)
+                cap = std_ceiling(
+                    u, cfg.updates, std_start, cfg.log_std_final, cfg.log_std_decay_start
+                )
                 policy.set_log_std_max(cap)
                 schedule["policy_std_cap"] = math.exp(cap)
             if cfg.lr_final is not None:

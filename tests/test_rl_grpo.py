@@ -164,6 +164,10 @@ def test_std_ceiling_and_lr_factor_schedules():
     assert std_ceiling(0, 5, -1.5, -3.0) == -1.5
     assert std_ceiling(4, 5, -1.5, -3.0) == -3.0
     assert std_ceiling(2, 5, -1.5, -3.0) == pytest.approx(-2.25)
+    # held at the start up to decay_start * (updates - 1), then linear to the end
+    assert std_ceiling(2, 5, -1.5, -3.0, 0.5) == -1.5
+    assert std_ceiling(3, 5, -1.5, -3.0, 0.5) == pytest.approx(-2.25)
+    assert std_ceiling(4, 5, -1.5, -3.0, 0.5) == -3.0
     f = [lr_factor(u, 11, 0.1, 0.5) for u in range(11)]
     assert f[:6] == [1.0] * 6  # constant over the first half
     assert f[-1] == pytest.approx(0.1)

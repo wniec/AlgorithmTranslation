@@ -128,6 +128,13 @@ def parse_args(argv: list[str] | None = None):
         "factor. Default: constant lr",
     )
     p.add_argument(
+        "--log-std-decay-start",
+        type=float,
+        default=0.0,
+        help="fraction of the updates during which --log-std-final's ceiling stays at "
+        "--log-std-init before it starts to fall (default 0: falls from the first update)",
+    )
+    p.add_argument(
         "--lr-decay-start",
         type=float,
         default=0.5,
@@ -147,6 +154,8 @@ def parse_args(argv: list[str] | None = None):
         p.error("--log-std-final must be below --log-std-init: the ceiling only falls")
     if args.lr_final is not None and not 0 < args.lr_final <= args.lr:
         p.error("--lr-final must be in (0, --lr]")
+    if not 0 <= args.log_std_decay_start < 1:
+        p.error("--log-std-decay-start must be in [0, 1)")
     if not 0 <= args.lr_decay_start < 1:
         p.error("--lr-decay-start must be in [0, 1)")
     return args
@@ -188,6 +197,7 @@ def main(argv: list[str] | None = None):
         lr=args.lr,
         std_lr_mult=args.std_lr_mult,
         log_std_final=args.log_std_final,
+        log_std_decay_start=args.log_std_decay_start,
         lr_final=args.lr_final,
         lr_decay_start=args.lr_decay_start,
         device=args.device,

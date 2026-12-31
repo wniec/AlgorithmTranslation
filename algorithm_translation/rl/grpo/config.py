@@ -40,11 +40,13 @@ class GRPOConfig:
     # larger step than the network: their own Adam param group at lr * std_lr_mult.
     std_lr_mult: float = 30.0
     max_grad_norm: float = 1.0
-    # Exploration schedule: a ceiling on every log-std that falls linearly from the
-    # policy's initial base log-std (update 0) to this value (last update). It is
+    # Exploration schedule: a ceiling on every log-std that stays at the policy's
+    # initial base log-std up to log_std_decay_start * (updates - 1), then falls
+    # linearly to this value (last update). It is
     # moved between updates, so it costs none of the update's clip or KL budget; the
     # learned std can still go below it. None: no ceiling.
     log_std_final: float | None = None
+    log_std_decay_start: float = 0.0
     # Learning-rate schedule: from lr_decay_start * (updates - 1) on, every param
     # group's lr (the log_std group's lr * std_lr_mult too) decays along a cosine to
     # lr_final / lr of its value. None: a constant lr.
@@ -57,10 +59,16 @@ class GRPOConfig:
     n_workers: int = 1
 
 
-def std_ceiling(update: int, updates: int, start: float, final: float) -> float:
-    """The log-std ceiling of ``update``: linear from ``start`` (update 0) to ``final``
-    (update ``updates - 1``)."""
-    return start + (final - start) * update / max(updates - 1, 1)
+def std_ceiling(
+    update: int, updates: int, start: float, final: float, decay_start: float = 0.0
+) -> float:
+    """The log-std ceiling of ``update``: ``start`` up to ``decay_start * (updates - 1)``,
+    then linear down to ``final`` at the last update."""
+    last = max(updates - 1, 1)
+    begin = decay_start * last
+    if update <= begin:
+        return start
+    return start + (final - start) * (update - begin) / (last - begin)
 
 
 def lr_factor(update: int, updates: int, final_ratio: float, decay_start: float) -> float:
