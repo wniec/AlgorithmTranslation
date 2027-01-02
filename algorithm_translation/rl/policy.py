@@ -45,8 +45,8 @@ class Candidates:
     natives: list[dict]  # the target warm-start dict of each action
 
 
-def _ctx(state: CanonicalState) -> NormContext:
-    return NormContext.from_shared(state.positions, state.values)
+# The base log-std every action segment starts from (``--log-std-init``).
+LOG_STD_INIT = 0.0
 
 
 def _zero_linear(n_in: int, n_out: int) -> nn.Linear:
@@ -63,7 +63,7 @@ class TranslationPolicy(nn.Module):
         algo_b: str,
         *,
         hidden: int = 64,
-        log_std_init: float = -1.0,
+        log_std_init: float = LOG_STD_INIT,
         **architecture,
     ):
         """``architecture``: the remaining ``Translator`` options."""
@@ -85,11 +85,6 @@ class TranslationPolicy(nn.Module):
         # Ceiling on every coordinate's log-std (GRPOConfig.log_std_final), +inf when
         # off. A buffer, so the rollout workers get it with the weights.
         self.register_buffer("log_std_max", torch.tensor(float("inf")))
-
-    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
-        """Checkpoints from before the log-std ceiling load without one."""
-        state_dict.setdefault(f"{prefix}log_std_max", torch.tensor(float("inf")))
-        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     @torch.no_grad()
     def set_log_std_max(self, value: float) -> None:
@@ -149,16 +144,20 @@ class TranslationPolicy(nn.Module):
     @torch.no_grad()
     def act_mean(self, obs: dict, seed: int = 0) -> dict:
         """The target's warm-start dict for the mean action."""
-        batch = collate([self.source_state(obs)])
-        ctx = _ctx(batch)
-        return self._native(self._distribution(batch, ctx).mean[0], batch, ctx, obs, seed)
+        state, _ = self.translator.hand_off_mean(
+            self.source_state(obs),
+            obs["target_n"],
+            np.random.default_rng(seed),
+            native_pool(obs["native"]),
+        )
+        return from_canonical(state)
 
     @torch.no_grad()
     def act_group(self, obs: dict, k: int, seed: int) -> Candidates:
         """``k`` i.i.d. actions for the state in ``obs``, determined by ``seed``."""
         state = self.source_state(obs)
         batch = collate([state])
-        ctx = _ctx(batch)
+        ctx = NormContext.from_state(batch)
         dist = self._distribution(batch, ctx)
         gen = torch.Generator().manual_seed(seed)
         noise = torch.randn(k, dist.mean.shape[-1], generator=gen, dtype=dist.mean.dtype)
@@ -176,7 +175,7 @@ class TranslationPolicy(nn.Module):
         """Log-probabilities (S, k) of ``actions`` (S, k, A), ``k`` per state, and the
         entropy (S,) at each state. All ``states`` must share ``(D, N)``."""
         batch = collate(states)
-        dist = self._distribution(batch, _ctx(batch))
+        dist = self._distribution(batch, NormContext.from_state(batch))
         per_action = Normal(dist.mean.unsqueeze(1), dist.stddev.unsqueeze(1))
         return per_action.log_prob(actions).sum(-1), dist.entropy().sum(-1)
 

@@ -37,7 +37,7 @@ def run_one(algo: str, problem_id: str = "bbob_f001_i01_d05", target_fe: int = 4
 
 @pytest.fixture(scope="module")
 def pso_native():
-    return run_one("PSO")[1]
+    return run_one("SPSO")[1]
 
 
 @pytest.fixture(scope="module")

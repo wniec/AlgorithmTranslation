@@ -9,7 +9,7 @@ is non-differentiable. The trainer optimizes that true objective directly, with 
 set-equivariant translator network as the policy:
 
 ```bash
-uv run train PSO CMAES -d 2 3 5 --n-individuals 12 \
+uv run train SPSO CMAES -d 2 3 5 --n-individuals 12 \
     --updates 100 --groups-per-update 128 --group-size 8
 ```
 
@@ -17,15 +17,14 @@ uv run train PSO CMAES -d 2 3 5 --n-individuals 12 \
 
 - **Environment** (`algorithm_translation/rl/env.py`): one episode is a BBOB run
   with a single hand-off at a log-sampled switch point (the target then runs to
-  the end of the budget, `--fe-multiplier` × D evaluations, default 1000 × D in
-  training and evaluation alike); the observation is the source optimizer's
+  the end of the budget, `--fe-multiplier` × D evaluations, default 1000 × D;
+  the evaluators replay it from the checkpoint); the observation is the source optimizer's
   state, the action is the target optimizer's state (the translation). Each algo
   may run its own population size (`--n-individuals-a` / `--n-individuals-b`); the
   action is decoded onto the source's `N` and the assembled warm-start resized to
-  the target's, so the action dimension stays a pure function of `(algo, D, N)`
-  (BOBYQA, whose model is fitted to the points it receives, is decoded on the
-  resized population). Without a size for the target, a hand-off carries the
-  target's own default population (BOBYQA: `2D + 1`), never synthesizing points;
+  the target's, so the action dimension stays a pure function of `(algo, D, N)`.
+  Without a size for the target, a hand-off carries the
+  target's own default population (CMA-ES: `4 + ⌊3 ln D⌋`), never synthesizing points;
   with one, it is resized to exactly that. A target population larger than the
   source's is filled with the source's best evaluated points (the best `N` of its
   population and evaluation history together); only an explicit size the
@@ -34,15 +33,17 @@ uv run train PSO CMAES -d 2 3 5 --n-individuals 12 \
 - **Reward** (`--reward-mode`): every mode is `score(translated run) −
   score(baseline run)`. Each run's segment is scored by **AOCC** (area over the
   convergence curve, relative to the gap to the optimum at the switch; every training and test
-  problem knows its optimum), or
+  problem knows its optimum: each evaluation's best-so-far gap counts as the fraction of
+  `--aocc-decades` (default 4) decades it has closed below that gap, and the AOCC is the
+  mean of that fraction over the segment's evaluations, in [0, 1]), or
   by the log-scaled best-so-far improvement with `--endpoint-reward`. Modes
   differ only in the baseline:
-  - `noswitch` **(default)** — the source optimizer simply continuing. Signed:
+  - `noswitch` — the source optimizer simply continuing. Signed:
     positive when switching (with the translated state) beats staying,
     negative when it does worse.
   - `absolute` — no baseline (0): the translated run's own score.
-  - `relative` — the hand-off available without a network: the computed warm
-    start into CMA-ES, BOBYQA, LBFGS, UMDA or AMALGAM (see [Method](method.md)), only the
+  - `relative` **(default)** — the hand-off available without a network: the computed warm
+    start into CMA-ES, MADDE, UMDA or AMALGAM (see [Method](method.md)), only the
     shared population for other targets.
   - `coldtarget` — the target optimizer run cold for the whole budget.
 
@@ -50,12 +51,6 @@ uv run train PSO CMAES -d 2 3 5 --n-individuals 12 \
   Each non-`absolute` mode runs one extra counterfactual optimizer per step
   (~2× cost each). With several modes each one's mean is logged as
   `reward/<mode>`.
-
-  `--loss-penalty c` (default 1) makes the reward asymmetric: a negative reward, i.e.
-  a hand-off that does worse than the baseline on average over the `--reward-seeds`, is
-  multiplied by `c`. It trades some average gain for fewer harmful switches. Only the
-  training reward changes: the unpenalized gain is still logged as `reward/<mode>`, and
-  the evaluations do not use the penalty.
 - **Action**: the decoded target fields, with the covariance emitted in factor
   space → stays PSD. The policy (`TranslationPolicy`) puts a Gaussian over these
   coordinates. Its log-std is learned **per action segment** (e.g. CMA-ES's mean
@@ -80,8 +75,7 @@ advantage is its reward minus the group mean (Dr. GRPO: not divided by the
 group std, so low-signal groups give small gradients). Between-problem and
 seed variance cancel inside a group. The action-independent reward baselines
 (`noswitch` / `relative` / `coldtarget`) cancel exactly, so `--reward-mode` only
-affects what is logged (unless `--loss-penalty` makes the reward depend on which side
-of the baseline a candidate falls); each baseline is run once per group and cached. The
+affects what is logged; each baseline is run once per group and cached. The
 update is PPO's clipped surrogate over these advantages (`--epochs`, `--clip`), without
 a critic:
 
@@ -96,7 +90,7 @@ a critic:
 Other logged metrics: `group_reward_std` (how much the action matters within a state),
 `zero_adv_group_frac`, `clip_frac`. Cost per update: `--groups-per-update` warmups plus
 `groups × group-size × --reward-seeds` target runs plus one set of baselines per
-group. Saves `models/PSO_CMAES_grpo.pt`, which `uv run eval` reads.
+group. Saves `models/SPSO_CMAES_grpo.pt`, which `uv run eval` reads.
 
 ## Reproducibility
 
@@ -107,7 +101,7 @@ differ in the last digits, which optimizer runs amplify.)
 
 ## Train/test split
 
-**Train/test split** (`--split cv`, the only one): the BBOB *functions* are held out.
+**Train/test split**: the BBOB *functions* are held out.
 They are dealt into `--n-folds` folds (default 3, stratified by BBOB group, seeded by
 `--split-seed`); a run trains on every fold but `--fold` and is tested on that one, so
 across the folds every function is held out once. Both sides use every instance and
@@ -151,9 +145,8 @@ baseline (same seed and hand-off size), and scores every hand-off with the
 training reward's AOCC term. So `reward/relative` (translated minus prior AOCC)
 is directly comparable to the training reward under `--reward-mode relative`.
 `win_rate/aocc_vs_{prior,population,cold}` are AOCC-based with ties counted as half
-(`tie_rate/*` reports them). The older `win_rate/translated_vs_*` compare final
-values only and count an exact tie as a loss, and the AOCC floor makes such
-ties common. `by_fn/fNN/{reward/relative,win_rate/aocc_vs_prior}` break both
+(`tie_rate/*` reports them). `win_rate/translated_vs_*` compare final values only,
+ties also counted as half (the AOCC floor makes exact ties common). `by_fn/fNN/{reward/relative,win_rate/aocc_vs_prior}` break both
 down per function; these are not sent to W&B, only to `<stem>.metrics.jsonl`
 and the checkpoint, where `uv run analyze` reads them. `--eval-train-problems N` also scores
 N *training* problems as `eval_train/*`. Comparing `eval_train/*` with `eval/*` isolates the generalization gap; comparing it with

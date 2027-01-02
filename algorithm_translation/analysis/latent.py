@@ -10,7 +10,6 @@ import torch
 from scipy.interpolate import CubicSpline
 
 from algorithm_translation.analysis.geometry import cmaes_geometry
-from algorithm_translation.evaluation.heldout import translate_with_action
 from algorithm_translation.models.norm import NormContext
 from algorithm_translation.state.canonical import CanonicalState, collate
 
@@ -18,7 +17,7 @@ from algorithm_translation.state.canonical import CanonicalState, collate
 def encode_g(translator, state) -> np.ndarray:
     """The encoder's global latent vector g (R^H) for a canonical source state."""
     batch = collate([state])
-    ctx = NormContext.from_shared(batch.positions, batch.values)
+    ctx = NormContext.from_state(batch)
     with torch.no_grad():
         lat = translator.encode(batch, ctx)
     return lat.global_vec[0].cpu().numpy()
@@ -79,9 +78,7 @@ def warp_invariance(translator, src_state, n_handoff, seg_seed, g0, cond0, warp_
         ws = warp_values(src_state, s)
         dg.append(np.linalg.norm(encode_g(translator, ws) - g0) / (np.linalg.norm(g0) + 1e-9))
         if translator.algo_b == "CMAES" and np.isfinite(cond0):
-            st, _ = translate_with_action(
-                translator, ws, n_handoff, np.random.default_rng(seg_seed)
-            )
+            st, _ = translator.hand_off_mean(ws, n_handoff, np.random.default_rng(seg_seed))
             c = cmaes_geometry(st).get("condition", float("nan"))
             if np.isfinite(c):
                 dcond.append(abs(c - cond0) / (cond0 + 1e-9))

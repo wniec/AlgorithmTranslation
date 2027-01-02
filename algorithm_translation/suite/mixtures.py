@@ -8,7 +8,7 @@ The training and the test set each get their own, in the same proportion
 (``--mixture-fraction``), and never mix with each other: ``add_mixtures`` draws the
 components from the BBOB functions already in the ids it is given, and every other
 function gets weight 0. Standard MA-BBOB mixes all 24 functions, which would leak the
-held-out functions of a ``lopo`` split into training.
+held-out functions into training.
 
 A mixture id is self-describing, so a problem rebuilds exactly from its id in
 any worker: ``mabbob_f04-10-13_s00017_d10`` mixes f4, f10 and f13; the seed

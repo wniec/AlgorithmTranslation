@@ -12,7 +12,6 @@ from tqdm import tqdm
 from algorithm_translation.rl.grpo.config import (
     Group,
     GRPOConfig,
-    GRPOLog,
     lr_factor,
     std_ceiling,
 )
@@ -42,9 +41,10 @@ def rollout_metrics(groups: list[Group]) -> dict:
 
 def train_grpo(
     policy: TranslationPolicy, envs, cfg: GRPOConfig, log_fn=None, on_update=None
-) -> GRPOLog:
-    """Train ``policy`` with GRPO on ``envs`` (one per dimension). ``on_update(u)`` runs
-    after each update (e.g. the autosave/eval ``Checkpointer``)."""
+) -> list[dict]:
+    """Train ``policy`` with GRPO on ``envs`` (one per dimension) and return the
+    metrics of every update. ``on_update(u)`` runs after each update (e.g. the
+    autosave/eval ``Checkpointer``)."""
     policy.to(cfg.device)
     network = [p for p in policy.parameters() if p is not policy.log_std]
     opt = torch.optim.Adam(
@@ -57,7 +57,7 @@ def train_grpo(
     base_lrs = [g["lr"] for g in opt.param_groups]
     # The ceiling starts at the initial base log-std, so update 0 is unchanged.
     std_start = float(policy.log_std.detach().max())
-    log = GRPOLog()
+    history: list[dict] = []
     with GroupCollector(policy, envs, cfg) as collector:
         pbar = tqdm(range(cfg.updates), desc="training", unit="upd", dynamic_ncols=True)
         for u in pbar:
@@ -79,7 +79,7 @@ def train_grpo(
             m = {**update(policy, opt, groups, cfg, update_idx=u), **rollout_metrics(groups)}
             m.update(schedule)
             m["update"] = u
-            log.history.append(m)
+            history.append(m)
             if log_fn is not None:
                 log_fn(m)
             pbar.set_postfix(
@@ -101,4 +101,4 @@ def train_grpo(
             if on_update is not None:
                 on_update(u)
         pbar.close()
-    return log
+    return history

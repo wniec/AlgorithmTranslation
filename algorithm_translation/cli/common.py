@@ -1,9 +1,15 @@
-"""The trainer's CLI argument groups, env/logger construction and checkpoint
-evaluation."""
+"""CLI argument groups shared by the trainer and the evaluators, env/logger
+construction and the trainer's checkpoint evaluation.
+
+The episode flags (``add_episode_args``) describe an ``EpisodeConfig``. The trainer
+takes their defaults from ``EpisodeConfig``; an evaluator leaves them unset, so each
+one falls back to the value the checkpoint was trained with (``episode_config``).
+"""
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import os
 import time
 from collections import defaultdict
@@ -11,20 +17,19 @@ from collections import defaultdict
 import torch
 from tqdm import tqdm
 
-from algorithm_translation.cli import ALGO_CHOICES, add_population_args, population_sizes
-from algorithm_translation.cli.scenario import (
-    add_scenario_args,
-    problem_sets,
-)
+from algorithm_translation.cli import ALGO_CHOICES
+from algorithm_translation.cli.scenario import problem_sets
 from algorithm_translation.evaluation.heldout import evaluate_heldout
 from algorithm_translation.models.prior import COV_RESIDUALS
 from algorithm_translation.rl.env import TranslationEnv
-from algorithm_translation.rl.scoring import normalize_reward_modes
+from algorithm_translation.rl.episode import EpisodeConfig
 from algorithm_translation.seeding import Stream, derive_seed
 from algorithm_translation.state.schema import has_covariance
 from algorithm_translation.suite import IOHSuite, problem_dim
 from algorithm_translation.suite.mixtures import is_mixture
-from algorithm_translation.tracking import WandbLogger
+from algorithm_translation.tracking import MetricsLogger
+
+_EPISODE = EpisodeConfig()
 
 
 def add_algo_args(p: argparse.ArgumentParser) -> None:
@@ -32,100 +37,131 @@ def add_algo_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("algo_b", choices=ALGO_CHOICES)
 
 
-def add_env_args(p: argparse.ArgumentParser) -> None:
-    add_scenario_args(p)
-    p.add_argument("--fe-multiplier", type=int, default=1000)
-    add_population_args(p)
+def add_episode_args(p: argparse.ArgumentParser, *, for_eval: bool = False) -> None:
+    """The ``EpisodeConfig`` flags. ``for_eval``: every default is "as trained", and
+    the training-only reward options (mode, seeds) are left out."""
+
+    def default(name):
+        return None if for_eval else getattr(_EPISODE, name)
+
+    trained = " Default: as trained." if for_eval else ""
+    p.add_argument(
+        "--fe-multiplier",
+        type=int,
+        default=default("fe_multiplier"),
+        help=f"budget in FEs per dimension.{trained}",
+    )
+    p.add_argument(
+        "--n-individuals",
+        type=int,
+        default=None,
+        help="population size of both algorithms; omit for each one's own default"
+        + (" (eval: as trained)" if for_eval else ""),
+    )
+    p.add_argument("--n-individuals-a", type=int, default=None, help="override it for algo_a")
+    p.add_argument("--n-individuals-b", type=int, default=None, help="override it for algo_b")
     p.add_argument(
         "--switch-cdb",
         type=float,
-        default=1.0,
-        help="base of the switch-point log-FE warp: 1.0 (default) = plain "
-        "log-uniform; >1 moves the switch earlier; 0<cdb<1 later.",
+        default=default("switch_cdb"),
+        help=f"warp of the log-uniform switch point: 1 plain, >1 earlier, <1 later.{trained}",
     )
     p.add_argument(
         "--endpoint-reward",
         dest="reward_measure",
         action="store_const",
         const="endpoint",
-        default="aocc",
-        help="score each segment by the best-so-far improvement at its boundary "
-        "only. Default is 'aocc' (Area Over the Convergence Curve), which rewards "
-        "converging faster/lower over the whole segment — so the hand-off's "
-        "transient value survives a long single segment instead of being washed out "
-        "by the target's adaptation.",
+        default=default("reward_measure"),
+        help="score a segment by its final best-so-far improvement instead of its AOCC "
+        f"(area over the convergence curve; docs/training.md).{trained}",
     )
     p.add_argument(
         "--aocc-decades",
         type=float,
-        default=4.0,
-        help="AOCC log-precision span: how many decades of the gap-at-switch map "
-        "onto [0, 1] (floor g_lo = g_hi * 10**-decades). Only used by the "
-        "default 'aocc' measure.",
+        default=default("aocc_decades"),
+        help="decades below the gap at the switch that earn full AOCC credit."
+        f"{trained}",
     )
+    if for_eval:
+        return
     p.add_argument(
         "--reward-seeds",
         type=int,
-        default=1,
-        help="average the per-step reward over this many optimizer seeds "
-        "(paired per seed for common random numbers). 1 (default) = a single "
-        "sample. The single-segment reward is a high-variance "
-        "difference of stochastic runs, so K>1 cuts reward noise ~1/K — "
-        "denoising the policy gradient — at ~Kx the counterfactual optimizer cost "
-        "(offset by --n-workers). Checkpoint evals on the held-out split "
-        "are likewise repeated over K optimizer seeds and averaged, unless "
-        "--eval-reps overrides it.",
+        default=_EPISODE.reward_seeds,
+        help="post-switch seeds each reward is averaged over (paired with the baselines); "
+        "also the default --eval-reps",
     )
     p.add_argument(
         "--reward-mode",
-        default="relative",
-        help="every mode is score(translated) - score(baseline), each run's "
-        "segment scored by AOCC (or --endpoint-reward). "
-        "'relative' (default) baseline = the "
-        "hand-off available without a network (translation quality): the "
-        "computed warm start for a target that has one, the population only otherwise; "
-        "'noswitch' baseline = the source optimizer continuing "
-        "(signed switch-worthiness: + if the switch beats staying, - if worse); "
-        "'absolute' baseline = 0 (the translated run's own score); "
-        "'coldtarget' baseline = "
-        "the target (second) optimizer run cold from the start (beat running "
-        "the second algorithm alone). Pass a comma-separated list "
-        "(e.g. 'noswitch,relative,coldtarget') to sum several modes' rewards; "
-        "'mixed' is the alias for 'noswitch,relative'. Each non-absolute mode "
-        "runs one extra counterfactual optimizer per step (~2x cost each).",
+        default=",".join(_EPISODE.reward_mode),
+        help="baseline(s) the translated run is scored against: relative (the computed "
+        "warm start), noswitch (the source continuing), coldtarget (the target alone), "
+        "absolute (none); a comma-separated list sums them, 'mixed' = noswitch,relative. "
+        "See rl/scoring.py",
+    )
+
+
+def add_heldout_args(p: argparse.ArgumentParser) -> None:
+    """Which held-out episodes a standalone evaluator runs, and over how many processes."""
+    p.add_argument(
+        "--max-mixtures",
+        type=int,
+        default=None,
+        help="keep every BBOB problem but only this many MA-BBOB mixtures (a random sample "
+        "fixed by --seed); default: all of them",
     )
     p.add_argument(
-        "--loss-penalty",
-        type=float,
-        default=1.0,
-        help="asymmetric reward: multiply a negative reward (worse than the "
-        "--reward-mode baseline, averaged over --reward-seeds) by this, e.g. 2 makes a "
-        "loss count twice. 1 (default) = symmetric. Training only: evaluations and "
-        "the logged reward/<mode> stay unpenalized",
+        "--max-problems",
+        type=int,
+        default=0,
+        help="score only a random subset of this many held-out problems, BBOB or mixtures "
+        "(fixed by --seed); default 0 = no limit",
+    )
+    p.add_argument(
+        "--seed",
+        type=int,
+        default=123,
+        help="fixes the problems, switch points and seeds (the trainer's --eval-seed)",
+    )
+    p.add_argument(
+        "--n-workers",
+        type=int,
+        default=1,
+        help="processes running the episodes; the result does not depend on it",
     )
 
 
-def check_reward_args(p: argparse.ArgumentParser, args) -> None:
-    if not args.loss_penalty >= 1:
-        p.error("--loss-penalty must be >= 1")
-    if args.loss_penalty != 1 and "absolute" in normalize_reward_modes(args.reward_mode):
-        p.error("--loss-penalty needs a baseline to lose to, not --reward-mode absolute")
+def episode_config(args, base: EpisodeConfig | None = None) -> EpisodeConfig:
+    """The ``EpisodeConfig`` the episode flags describe: ``base`` (the checkpoint's)
+    with every flag that was given applied on top."""
+    values = {}
+    for f in dataclasses.fields(EpisodeConfig):
+        value = getattr(args, f.name, None)
+        if value is not None:
+            values[f.name] = value
+    n_a = args.n_individuals_a if args.n_individuals_a is not None else args.n_individuals
+    n_b = args.n_individuals_b if args.n_individuals_b is not None else args.n_individuals
+    if n_a is not None:
+        values["n_source"] = n_a
+    if n_b is not None:
+        values["n_target"] = n_b
+    if base is None:
+        return EpisodeConfig(**values)
+    return dataclasses.replace(base, **values)
+
+
+def check_episode_args(p: argparse.ArgumentParser, args) -> EpisodeConfig:
+    """The training ``EpisodeConfig``, or a parser error explaining what is wrong."""
+    try:
+        return episode_config(args)
+    except ValueError as exc:
+        p.error(str(exc))
 
 
 def add_logging_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--wandb", action="store_true", help="log metrics to Weights & Biases")
     p.add_argument("--wandb-project", default=None)
     p.add_argument("--wandb-run-name", default=None)
-
-
-def add_runtime_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument(
-        "--device",
-        default="auto",
-        help="'auto' uses CUDA when available else CPU; or pass cuda / cuda:0 / cpu",
-    )
-    p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--out", default=None)
 
 
 def add_covariance_args(p: argparse.ArgumentParser) -> None:
@@ -161,71 +197,50 @@ def add_checkpoint_args(p: argparse.ArgumentParser) -> None:
         "--save-every",
         type=int,
         default=1,
-        help="autosave the weights every N updates and evaluate that "
-        "checkpoint on the held-out test split; 0 disables",
+        help="autosave and evaluate on the held-out split every N updates; 0 disables",
     )
     p.add_argument(
-        "--eval-max-problems",
-        type=int,
-        default=20,
-        help="held-out problems scored at each autosave",
+        "--eval-max-problems", type=int, default=20, help="held-out problems scored per save"
     )
     p.add_argument(
         "--eval-train-problems",
         type=int,
         default=0,
-        help="also score each autosave on this many *training* problems, logged as "
-        "eval_train/*: the same metrics as the held-out eval, so the two separate a "
-        "generalization gap from a gap between the training reward and these metrics. 0 disables",
+        help="also score each save on this many training problems (eval_train/*), to "
+        "separate a generalization gap from a reward/metric gap; 0 disables",
     )
     p.add_argument(
         "--eval-seed",
         type=int,
         default=123,
-        help="fixes the held-out subset, switch points and optimizer seeds, so "
-        "every autosave is scored on the same episodes",
+        help="fixes the evaluated problems, switch points and seeds (same as eval's --seed)",
     )
     p.add_argument(
         "--eval-reps",
         type=int,
         default=None,
-        help="optimizer seeds each held-out episode is re-run with at every "
-        "autosave (same problem and switch point; results averaged). "
-        "Default: follow --reward-seeds",
+        help="optimizer seeds each evaluated episode is run with; default: --reward-seeds",
     )
 
 
-def build_envs(args, train_ids: list[str]) -> list[TranslationEnv]:
+def build_envs(args, train_ids: list[str], config: EpisodeConfig) -> list[TranslationEnv]:
     """One env per dimension, each walking only the *training* problems."""
     suite = IOHSuite()
     by_dim: dict[int, list[str]] = defaultdict(list)
     for pid in train_ids:
         by_dim[problem_dim(pid)].append(pid)
-    n_source, n_target = population_sizes(args)
-    envs = []
-    for dim in args.dims:
-        ids = by_dim[dim]
-        if not ids:
-            continue
-        envs.append(
-            TranslationEnv(
-                args.algo_a,
-                args.algo_b,
-                ids,
-                suite,
-                fe_multiplier=args.fe_multiplier,
-                n_source=n_source,
-                n_target=n_target,
-                reward_mode=args.reward_mode,
-                switch_cdb=args.switch_cdb,
-                reward_seeds=args.reward_seeds,
-                reward_measure=args.reward_measure,
-                aocc_decades=args.aocc_decades,
-                loss_penalty=args.loss_penalty,
-                seed=derive_seed(args.seed, dim, Stream.ENV),
-            )
+    return [
+        TranslationEnv(
+            args.algo_a,
+            args.algo_b,
+            by_dim[dim],
+            suite,
+            config,
+            seed=derive_seed(args.seed, dim, Stream.ENV),
         )
-    return envs
+        for dim in args.dims
+        if by_dim[dim]
+    ]
 
 
 def metrics_path(out: str) -> str:
@@ -233,16 +248,24 @@ def metrics_path(out: str) -> str:
     return os.path.splitext(out)[0] + ".metrics.jsonl"
 
 
-def build_logger(args, out: str) -> WandbLogger:
-    """W&B logger (with ``--wandb``) that also writes every logged metric to
-    ``metrics_path(out)``, the local history ``uv run analyze`` reads."""
-    return WandbLogger(
-        metrics_path=metrics_path(out),
-        enabled=args.wandb,
+def run_config(args) -> dict:
+    """The parsed flags as plain values, the episode configuration as a dict."""
+    config = {k: v for k, v in vars(args).items() if k != "episode"}
+    if getattr(args, "episode", None) is not None:
+        config["episode"] = args.episode.to_dict()
+    return config
+
+
+def build_logger(args, out: str) -> MetricsLogger:
+    """Logger writing every metric to ``metrics_path(out)`` (the history ``uv run
+    analyze`` reads) and, with ``--wandb``, to W&B."""
+    return MetricsLogger(
+        metrics_path(out),
+        wandb=args.wandb,
         project=args.wandb_project,
         run_name=args.wandb_run_name or f"grpo_{args.algo_a}_{args.algo_b}",
         group=f"{args.algo_a}_{args.algo_b}",
-        config=vars(args),
+        config=run_config(args),
         x_axis="update",
     )
 
@@ -262,17 +285,30 @@ def build_split(args) -> tuple[list[str], list[str]]:
 
 
 class Checkpointer:
-    """Saves the weights every ``--save-every`` updates and evaluates that
-    checkpoint on the held-out split, logging ``eval/*`` metrics to W&B
-    (per-function ``by_fn/*`` ones only to the local metrics JSONL and the
-    checkpoint).
+    """Every ``--save-every`` updates, evaluates the live ``translator`` on the held-out
+    split (and on training problems, with ``--eval-train-problems``) and saves
+    ``make_ckpt()`` with those scores. Logs ``eval/*`` metrics (per-function
+    ``by_fn/*`` ones only to the local metrics file and the checkpoint). Pass the
+    instance as the training loop's ``on_update`` hook."""
 
-    ``make_ckpt()`` returns the checkpoint dict to save; ``translator`` is the live
-    Translator being trained. Pass the instance as the training loop's ``on_update``
-    hook.
-    """
+    SUMMARY = (
+        "reward/relative",
+        "win_rate/aocc_vs_prior",
+        "log10_prec/translated",
+        "action/nonzero_frac",
+    )
 
-    def __init__(self, args, out: str, make_ckpt, translator, train_ids, test_ids, logger):
+    def __init__(
+        self,
+        args,
+        out: str,
+        make_ckpt,
+        translator,
+        train_ids,
+        test_ids,
+        logger,
+        config: EpisodeConfig,
+    ):
         self.args = args
         self.every = args.save_every
         self.stem, self.ext = os.path.splitext(out)
@@ -280,59 +316,46 @@ class Checkpointer:
         self.translator = translator
         self.test_ids = test_ids
         self.train_ids = train_ids
-        self.eval_reps = args.reward_seeds if args.eval_reps is None else args.eval_reps
+        self.eval_reps = config.reward_seeds if args.eval_reps is None else args.eval_reps
         self.logger = logger
+        self.config = config
 
     def __call__(self, u: int) -> None:
         done = u + 1  # updates completed so far
         if not self.every or done % self.every:
             return
-        path = f"{self.stem}_upd{done:05d}{self.ext or '.pt'}"
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        ckpt = self.make_ckpt()
-        torch.save(ckpt, path)
-
         t0 = time.time()
-        held_out = self._evaluate(self.test_ids, self.args.eval_max_problems)
-        metrics = {f"eval/{k}": v for k, v in held_out.items()}
+        metrics = {
+            f"eval/{k}": v
+            for k, v in self._evaluate(self.test_ids, self.args.eval_max_problems).items()
+        }
         if self.args.eval_train_problems:
             held_in = self._evaluate(self.train_ids, self.args.eval_train_problems)
             metrics.update({f"eval_train/{k}": v for k, v in held_in.items()})
-        # Store the scores alongside the weights they belong to.
-        ckpt["eval"] = {"update": done, **metrics}
-        torch.save(ckpt, path)
 
-        # Per-function breakdowns stay out of W&B (dozens of noisy charts);
-        # they are kept in the local metrics JSONL and in the checkpoint.
+        path = f"{self.stem}_upd{done:05d}{self.ext or '.pt'}"
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        # The scores are stored alongside the weights they belong to.
+        torch.save({**self.make_ckpt(), "eval": {"update": done, **metrics}}, path)
+
+        # Per-function breakdowns stay out of W&B (dozens of noisy charts).
         wb = {k: v for k, v in metrics.items() if "/by_fn/" not in k}
         local = {k: v for k, v in metrics.items() if "/by_fn/" in k}
         self.logger.log({**wb, "eval/seconds": time.time() - t0}, step=u, file_only=local)
-        summary = (
-            "reward/relative",
-            "win_rate/aocc_vs_prior",
-            "log10_prec/translated",
-            "action/nonzero_frac",
-        )
         head = ", ".join(
             f"{k.removeprefix('eval/')}={v:.3g}"
-            for k, v in metrics.items()
-            if "by_fn/" not in k and any(k.endswith(t) for t in summary)
+            for k, v in wb.items()
+            if any(k.endswith(t) for t in self.SUMMARY)
         )
         tqdm.write(f"[checkpoint] update {done}: saved {path} | {head}")
 
     def _evaluate(self, ids, max_problems: int) -> dict:
-        n_source, n_target = population_sizes(self.args)
         metrics, _ = evaluate_heldout(
             self.translator,
             ids,
+            self.config,
             seed=self.args.eval_seed,
             max_problems=max_problems,
             seed_reps=self.eval_reps,
-            fe_multiplier=self.args.fe_multiplier,
-            n_source=n_source,
-            n_target=n_target,
-            switch_cdb=self.args.switch_cdb,
-            reward_measure=self.args.reward_measure,
-            aocc_decades=self.args.aocc_decades,
         )
         return metrics

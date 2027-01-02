@@ -47,10 +47,9 @@ class StateEncoder(nn.Module):
 
         self.ppd_fields = [f for f in spec.specific if f.struct is Struct.PER_PARTICLE_PER_DIM]
         self.pd_fields = [f for f in spec.specific if f.struct is Struct.PER_DIM]
-        # The algorithm's MATRIX field, if any (CMA-ES: "sigma_cov"; BOBYQA:
-        # "hessian"). Folded into the attention's covariance bias below.
+        # The algorithm's MATRIX field, if any (CMA-ES: "sigma_cov"; AMaLGaM:
+        # "cov"). Folded into the attention's covariance bias below.
         self.cov_field = next((f for f in spec.specific if f.struct is Struct.MATRIX), None)
-        self.has_cov = self.cov_field is not None
         self.scalar_fields = [f for f in spec.specific if f.struct is Struct.SCALAR]
         self.set_fields = [f for f in spec.specific if f.struct is Struct.POINT_SET]
 
@@ -102,12 +101,12 @@ class StateEncoder(nn.Module):
         tokens = self.pool_proj(self.pool(cells))  # (B, D, H)
 
         # Point-set (archive) contribution to the dimension-tokens.
-        for f in self.set_fields:
-            pts_n = ctx.normalize(state.specific[f.name], Struct.POINT_SET, True)
+        point_sets = [ctx.normalize_field(state.specific[f.name], f) for f in self.set_fields]
+        for pts_n in point_sets:
             acells = self.set_cell_mlp(pts_n.unsqueeze(-1))  # (B, M, D, H)
             tokens = tokens + self.set_proj(self.pool(acells))  # (B, D, H)
 
-        cov_bias = self._cov_bias(state, ctx, pos_n)
+        cov_bias = self._cov_bias(state, ctx, [pos_n, *point_sets])
         for layer in self.attn:
             tokens = layer(tokens, cov_bias)
 
@@ -118,25 +117,24 @@ class StateEncoder(nn.Module):
 
     # ------------------------------------------------------------------ #
 
-    def _cov_bias(self, state, ctx, pos_n: Tensor) -> Tensor:
-        # Empirical covariance of normalized positions (B, D, D).
-        xc = pos_n - pos_n.mean(dim=1, keepdim=True)
-        cov_emp = xc.transpose(1, 2) @ xc / max(pos_n.shape[1], 1)
-        if self.has_cov:
-            cov_n = ctx.normalize_field(state.specific[self.cov_field.name], self.cov_field)
-            cov_emp = cov_emp + cov_n
-        for f in self.set_fields:  # add the archive's empirical covariance
-            pts_n = ctx.normalize(state.specific[f.name], Struct.POINT_SET, True)
-            ac = pts_n - pts_n.mean(dim=1, keepdim=True)
-            cov_emp = cov_emp + ac.transpose(1, 2) @ ac / max(pts_n.shape[1], 1)
-        return cov_emp
+    def _cov_bias(self, state, ctx, point_sets: list[Tensor]) -> Tensor:
+        """The attention bias (B, D, D): the empirical covariance of the normalized
+        population and of every point set (MadDE's archive), plus the algorithm's own
+        matrix field, if any (CMA-ES: ``sigma_cov``; AMaLGaM: ``cov``)."""
+        bias = 0
+        for pts in point_sets:
+            centred = pts - pts.mean(dim=1, keepdim=True)
+            bias = bias + centred.transpose(1, 2) @ centred / max(pts.shape[1], 1)
+        if self.cov_field is not None:
+            bias = bias + ctx.normalize_field(state.specific[self.cov_field.name], self.cov_field)
+        return bias
 
     def _global_scalars(self, state, ctx, N: int, D: int) -> Tensor:
         B = state.positions.shape[0]
         device = state.positions.device
         # Clamped like every other normalized feature: a *converged* population
         # (near-identical values) drives ``val_std`` to its 1e-6 floor and this ratio
-        # to ~1e6. Strong local methods like BOBYQA get there often.
+        # to ~1e6.
         best_y = ctx.normalize(state.best_y.reshape(B, 1), Struct.PER_PARTICLE, False)
         log_n = torch.full((B, 1), float(N), device=device).log1p()
         log_d = torch.full((B, 1), float(D), device=device).log1p()

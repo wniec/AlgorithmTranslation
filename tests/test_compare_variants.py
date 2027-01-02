@@ -27,6 +27,8 @@ def _csv(path, warm, learned, seed=0):
                     "aocc_population": population,
                     "aocc_prior": prior,
                     "aocc_translated": prior + learned * f,
+                    "aocc_source_only": prior + learned * f,
+                    "aocc_target_only": prior + learned * f,
                 }
             )
     pd.DataFrame(rows).to_csv(path, index=False)
@@ -64,14 +66,7 @@ def test_cli_writes_the_split(tmp_path, monkeypatch):
 def test_versus_alone(tmp_path):
     path = _csv(tmp_path / "a.csv", 0.0, 0.0)
     df = pd.read_csv(path)
-    df["reward_coldtarget"] = 0.02  # an older CSV: target_only follows from this
-    df.to_csv(path, index=False)
-    old = cv.versus_alone(cv.load([path])).iloc[0]
-    assert old["vs_target_only"] == pytest.approx(0.02) and old["win_target_only"] == 1.0
-    assert np.isnan(old["vs_source_only"]) and np.isnan(old["beats_both"])
-    loaded = cv.load([path])
-    assert "source_only` is missing for" in cv.report(loaded, cv.summarize(loaded), "", [])
-
+    df["aocc_target_only"] = df["aocc_translated"] - 0.02
     df["aocc_source_only"] = df["aocc_translated"] + np.where(df["function"] == "f1", 0.1, -0.1)
     df.to_csv(path, index=False)
     new = cv.versus_alone(cv.load([path])).iloc[0]
@@ -98,6 +93,8 @@ def _fold_csv(path, functions, learned, seed=0):
                     "aocc_population": prior - 0.1,
                     "aocc_prior": prior,
                     "aocc_translated": prior + learned(f),
+                    "aocc_source_only": prior,
+                    "aocc_target_only": prior,
                 }
             )
     pd.DataFrame(rows).to_csv(path, index=False)
@@ -141,12 +138,12 @@ def test_mixtures_are_reported_apart(tmp_path, monkeypatch):
     s = cv.summarize(cv.load([path])).set_index("set")
     assert s.loc["BBOB", "gain_vs_prior"] == pytest.approx(0.025)
     assert s.loc["BBOB", "functions_improved"] == "4/4"
-    assert s.loc["mixtures", "gain_vs_prior"] == pytest.approx(-0.1)
+    assert s.loc["MA-BBOB", "gain_vs_prior"] == pytest.approx(-0.1)
     # Mixtures are not independent functions: no test over functions.
-    assert np.isnan(s.loc["mixtures", "p_fn_holm"]) and s.loc["BBOB", "p_fn_holm"] < 1
+    assert np.isnan(s.loc["MA-BBOB", "p_fn_holm"]) and s.loc["BBOB", "p_fn_holm"] < 1
     monkeypatch.setattr("sys.argv", ["x", path, "--out-dir", str(tmp_path / "out")])
     cv.main()
-    assert "mixtures" in (tmp_path / "out" / "report.md").read_text()
+    assert "MA-BBOB" in (tmp_path / "out" / "report.md").read_text()
 
 
 def test_holm_ignores_missing_tests():
@@ -186,3 +183,69 @@ def test_seeds_of_a_fold_are_pooled_apart_from_the_folds(tmp_path):
     # Seeds on one fixed split: no folds to compare.
     fixed = cv.summarize(cv.load([paths[0], paths[3]])).iloc[0]
     assert fixed["folds"] == 1 and np.isnan(fixed["fold_sd"]) and fixed["seed_sd"] > 0
+
+
+def test_learning_by_dim_lays_out_the_pairs_it_is_given(tmp_path):
+    """The figure's columns, dimensions and sources come from the CSVs."""
+    from algorithm_translation.analysis import plot_learning_by_dim as lbd
+
+    rows = []
+    for source, target in (("MADDE", "CMAES"), ("UMDA", "CMAES"), ("SPSO", "AMALGAM")):
+        for dim in (2, 7):
+            for f in range(1, 5):
+                prior = 0.3 + 0.01 * f
+                rows.append({
+                    "source": source, "target": target, "problem_id": f"f{f}_d{dim:02d}",
+                    "function": f"f{f}", "dim": dim, "best_after_warmup": 1.0,
+                    "aocc_cold": 0.2, "aocc_population": 0.25, "aocc_prior": prior,
+                    "aocc_translated": prior + 0.01 * dim, "aocc_source_only": prior,
+                    "aocc_target_only": prior,
+                })  # fmt: skip
+    csv = tmp_path / "run.csv"
+    pd.DataFrame(rows).to_csv(csv, index=False)
+
+    table = lbd.by_dim([str(csv)])
+    assert lbd.groups(set(table.pair)) == {
+        "CMA-ES target": ["MADDE->CMAES", "UMDA->CMAES"],
+        "Other targets": ["SPSO->AMALGAM"],
+    }
+    fig = lbd.plot(table, ["learning"], 400, 300)
+    assert list(fig.layout.xaxis.tickvals) == [2, 7]
+    gains = {t.name: list(t.y) for t in fig.data}
+    assert gains["MadDE → CMA-ES"] == pytest.approx([0.02, 0.07])
+
+
+def _with_mixtures(path, learned_on_mixtures):
+    """``_csv``'s episodes plus as many mixtures, on which learning gains that much."""
+    bbob = pd.read_csv(path)
+    mix = bbob.assign(function="mix", problem_id="m" + bbob["problem_id"])
+    mix["aocc_translated"] = mix["aocc_prior"] + learned_on_mixtures
+    pd.concat([bbob, mix]).to_csv(path, index=False)
+    return path
+
+
+def test_ablation_compares_the_variants_on_each_problem_set(tmp_path):
+    """BBOB-trained vs mixture-trained: one can win on BBOB and lose on the mixtures."""
+    ref = _with_mixtures(_csv(tmp_path / "center_s1.csv", 0.03, 0.0), 0.05)
+    bbob = _with_mixtures(_csv(tmp_path / "bbob_s1.csv", 0.03, 0.01), 0.02)
+    v = cv.versus_reference(cv.load([ref, bbob]), "center").set_index("set")
+    assert v.loc["BBOB", "diff_vs_ref"] == pytest.approx(0.025)
+    assert v.loc["BBOB", "functions_better"] == "4/4"
+    assert v.loc["MA-BBOB", "diff_vs_ref"] == pytest.approx(-0.03)
+    assert v.loc["MA-BBOB", "problems_better"] == "0/12"
+    p = v["p_vs_ref_holm"]
+    assert np.isfinite(p["BBOB"]) and np.isnan(p["MA-BBOB"])
+
+
+def test_outcome_counts_take_each_problem_once():
+    from algorithm_translation.analysis.data import outcome_counts
+
+    # (problem, translated - prior) per episode: p1 wins on average, p2 ties, p3 loses.
+    runs = [("p1", 0.3), ("p1", -0.1), ("p2", 0.0), ("p2", 0.0), ("p3", -0.1), ("p3", -0.2)]
+    df = pd.DataFrame(
+        {"set": "BBOB", "problem_id": p, "aocc_prior": 0.5, "aocc_translated": 0.5 + d}
+        for p, d in runs
+    )
+    row = outcome_counts(df, ["set"]).iloc[0]
+    assert (row["wins"], row["ties"], row["losses"]) == (1, 1, 1)
+    assert (row["episode_wins"], row["episode_ties"], row["episode_losses"]) == (1, 2, 3)

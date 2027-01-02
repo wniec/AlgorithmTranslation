@@ -17,6 +17,8 @@
 # given, it takes models/*.pt as before. SWEEP=list prints the sweeps found.
 #
 # Submits a job array (one task per model) and a report job that waits for it.
+# An evaluation runs over the job's cores (--cpus-per-task=N changes them) and keeps its
+# finished episodes, so one that hit the time limit goes on when this is rerun.
 # Rerun it any time: models already done with the same options are not evaluated
 # again (FORCE=1 redoes them), and the report covers all selected models.
 # sbatch options need the --name=value form.
@@ -27,7 +29,7 @@
 #
 # Output, in OUT (default results/post_training, or results/sweeps/<SWEEP>):
 #   report.md, *.csv         gain over the prior per run, pair, function, dimension
-#   runs/<run>/              figures and tables of one model (behaviour/ needs plotly)
+#   runs/<run>/              figures and tables of one model 
 #   pairs/<A>_<B>/           all runs of a pair overlaid
 #   csv/<run>.csv            the episodes behind them
 set -euo pipefail
@@ -50,10 +52,10 @@ if [[ -n "${SWEEP}" ]]; then
 fi
 OUT="${OUT:-results/post_training}"
 # Must match training (hpc/train.slurm's --fe-multiplier).
-# With --mixture-fraction 0.9 a test set holds thousands of problems, more than fits the
-# job's time limit; the cap takes the same random ones for every model of a split.
-# `-- --max-problems 0` evaluates them all.
-EVAL_ARGS=(--fe-multiplier 1000 --reps 5 --max-problems 1500)
+# With --mixture-fraction 0.9 a test set holds 720 BBOB problems and 6480 mixtures of them.
+# Every BBOB problem is evaluated, and the same random mixtures for every model of a split;
+# `-- --max-mixtures 100000` evaluates them all.
+EVAL_ARGS=(--fe-multiplier 1000 --reps 5 --max-mixtures 480)
 
 sbatch_args=() models=()
 while [[ $# -gt 0 ]]; do
@@ -89,6 +91,8 @@ for model in ${models[@]+"${models[@]}"}; do
     echo "done already: ${run}"
   else
     todo+=("${model}")
+    # An interrupted evaluation is continued from its .partial file, unless redone.
+    [[ -z "${FORCE:-}" ]] || rm -f "${OUT}/csv/${run}.csv.partial"
   fi
 done
 if [[ ${#selected[@]} -eq 0 ]]; then
@@ -109,7 +113,8 @@ done
 export UV_PROJECT_ENVIRONMENT="${VENV}"
 "${VENV}/bin/python" -c 'import sys; from importlib.util import find_spec as f
 sys.exit(f("plotly") is None)' ||
-  echo "note: plotly is not installed, so runs/<run>/behaviour/ is skipped; the report is unaffected"
+  { echo "error: plotly is not installed in ${VENV}, and every report needs it: run" \
+      "\`uv sync\` there once; nothing was submitted." >&2; exit 1; }
 
 mkdir -p "${OUT}/manifests"
 manifest="$(mktemp "${OUT}/manifests/$(date +%Y%m%d-%H%M%S)-XXXX")"
@@ -137,6 +142,6 @@ if [[ ${#todo[@]} -gt 0 ]]; then
   # afterany: still report on the models that worked if some fail.
   dependency=(--dependency="afterany:${id}")
 fi
-id="$(submit ${dependency[@]+"${dependency[@]}"} --job-name=algoreport \
+id="$(submit ${dependency[@]+"${dependency[@]}"} --job-name=algoreport --cpus-per-task=1 --mem=8G \
   report "${OUT}" "${manifest}.all" "${EVAL_ARGS[@]}")"
 echo "report: job ${id%%;*} -> ${OUT}/report.md"

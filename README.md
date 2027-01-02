@@ -23,16 +23,16 @@ Python 3.11, dependencies via [uv](https://docs.astral.sh/uv/):
 ```bash
 uv sync
 
-# train a translator from PSO to CMA-ES; saves models/PSO_CMAES_grpo.pt
-uv run train PSO CMAES -d 2 3 5 --n-individuals 12 \
+# train a translator from SPSO (standard PSO) to CMA-ES; saves models/SPSO_CMAES_grpo.pt
+uv run train SPSO CMAES -d 2 3 5 --n-individuals 12 \
     --updates 100 --groups-per-update 128 --group-size 8
 
 # score it on BBOB functions it was not trained on
-uv run eval PSO CMAES -d 2 3 5 --n-individuals 12 --max-problems 60 \
+uv run eval SPSO CMAES -d 2 3 5 --n-individuals 12 --max-problems 60 \
     --save results/pso_cmaes.csv
 
 # figures and tables, in analysis/out
-uv run analyze models/PSO_CMAES_grpo.pt --eval results/pso_cmaes.csv
+uv run analyze models/SPSO_CMAES_grpo.pt --eval results/pso_cmaes.csv
 ```
 
 `--help` lists every option of a command.
@@ -43,11 +43,9 @@ Any of them can be the source or the target.
 
 | name | algorithm | state that is translated |
 |---|---|---|
-| `PSO` / `SPSO` | particle swarm | velocities, personal bests |
+| `SPSO` | particle swarm | velocities, personal bests |
 | `CMAES` | CMA-ES | mean, covariance, step size, evolution paths |
 | `MADDE` | self-adaptive differential evolution | external archive |
-| `BOBYQA` | model-based trust region | gradient and Hessian of its model, radius |
-| `LBFGS` | derivative-free L-BFGS | gradient, Hessian approximation, step cap |
 | `UMDA` | Gaussian EDA, diagonal | mean, standard deviations |
 | `AMALGAM` | Gaussian EDA, full covariance | mean, covariance, mean shift, multiplier |
 
@@ -87,13 +85,13 @@ The figures in `docs/images`, except `overview.png`, are drawn by `docs/figures.
 
 ```
 algorithm_translation/
-├── optimizers/      # vendored SubOptimizer base + PSO, CMA-ES, MadDE, BOBYQA, EDAs, L-BFGS
+├── optimizers/      # vendored SubOptimizer base + PSO, CMA-ES, MadDE, EDAs
 ├── suite/           # IOH/BBOB problem loader + train/test splits
 ├── state/           # StateSpec schema + native<->canonical conversion, batching
 ├── models/          # norm, set-equivariant layers, encoder, heads, translator
 ├── runs.py          # building / running an optimizer segment (shared everywhere)
 ├── seeding.py       # derive_seed: every random stream from (seed, stream tag, ...)
-├── train_loop.py    # device resolution + checkpoint io
+├── checkpoint.py    # device resolution + checkpoint io
 ├── rl/              # RL core
 │   ├── episode.py   #   warm-up to the switch point (training and evaluation)
 │   ├── env.py       #   TranslationEnv: one switch per episode
@@ -110,8 +108,7 @@ algorithm_translation/
     ├── scenario.py  #   train/test split flags (CV over functions) + checkpoint split
     ├── train.py     #   `uv run train <ALG_A> <ALG_B>`
     ├── evaluate.py  #   `uv run eval`: translated vs prior vs population vs cold hand-off
-    ├── analyze.py   #   `uv run analyze`: figures and tables
-    └── headroom.py  #   is there a better action than the policy's mean?
+    └── analyze.py   #   `uv run analyze`: figures and tables
 tests/               # round-trip, equivariance/PSD, RL env + GRPO, evaluation
 ```
 

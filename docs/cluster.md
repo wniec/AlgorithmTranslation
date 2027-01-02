@@ -22,7 +22,7 @@ a pair, copy a runner in `hpc/pairs/`.
 
 The pair runners cross-validate by default, like the ablation sweep: with `CV_FOLDS=3`
 (default) the job array `--array=1-3` (added when none is given) trains run `_s<k>`
-with `--split cv --fold <k-1>`, so a pair's three models together are tested on all
+with `--fold <k-1>`, so a pair's three models together are tested on all
 24 functions, each by a model that never trained on it. There is no other split.
 `hpc/sweeps/pairs.sh` trains 3 seeds on
 every fold (`SEEDS_PER_FOLD=3`, `--array=1-9`); a runner on its own trains one.
@@ -50,11 +50,15 @@ writes to `results/post_training` (`OUT=...` changes it): `report.md` /
 `summary.csv` compare all runs (`algorithm_translation/analysis/compare_variants.py`:
 gain over the prior per seed, function and dimension, Wilcoxon tests with Holm correction, and how much of
 the gain comes from the points, the computed warm start and learning;
-`gain_sources.csv`; BBOB problems and mixtures are reported apart), and whether switching beats either optimizer alone
+`gain_sources.csv`; wins, ties and losses, `outcomes.csv`; BBOB problems and MA-BBOB mixtures are reported apart), and whether switching beats either optimizer alone
 (`versus_alone.csv`),
 `runs/<run>/` holds each model's figures and `pairs/<A>_<B>/` the overlaid runs.
 Rerunning skips models already evaluated with the same options (`FORCE=1` redoes
 them).
+
+Each evaluation runs over the 16 cores of its job (`--cpus-per-task=N` changes that) and
+covers every held-out BBOB problem plus 480 mixtures (`-- --max-mixtures N`). Finished
+episodes are kept, so if a job hits its time limit, rerunning the script continues it.
 
 ## Sweeps
 
@@ -89,7 +93,7 @@ episodes. `report`, run after the jobs, writes `rank/`, `bbob/`, `cov_only/` and
 with a paired Wilcoxon test over functions, Holm-corrected (▲/▼).
 
 By default (`CV_FOLDS=3`) a cell's three runs are a 3-fold cross-validation over BBOB
-functions: run `_s<k>` trains with `--split cv --fold <k-1>` (folds stratified by BBOB
+functions: run `_s<k>` trains with `--fold <k-1>` (folds stratified by BBOB
 group, the same for every cell), so the three models together are tested on all 24
 functions, each by a model that never trained on it. The report tests the gain over the prior with
 functions as samples (`p_fn_holm`).

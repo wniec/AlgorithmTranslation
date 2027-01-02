@@ -6,6 +6,7 @@ import argparse
 import pytest
 import torch
 
+from algorithm_translation.checkpoint import load_policy, load_translator
 from algorithm_translation.cli.scenario import add_scenario_args, resolve_test_ids
 from algorithm_translation.suite.bbob_splits import (
     ALL_FUNCTIONS,
@@ -13,7 +14,6 @@ from algorithm_translation.suite.bbob_splits import (
     cv_folds,
     cv_split,
 )
-from algorithm_translation.train_loop import load_policy, load_translator
 
 
 def _parts(pid):
@@ -36,7 +36,7 @@ def test_cli_only_offers_translatable_optimizers():
     from algorithm_translation.cli import ALGO_CHOICES
     from algorithm_translation.state.schema import has_spec
 
-    assert {"PSO", "CMAES", "MADDE", "BOBYQA"} <= set(ALGO_CHOICES)
+    assert set(ALGO_CHOICES) == {"SPSO", "CMAES", "MADDE", "UMDA", "AMALGAM"}
     assert all(has_spec(a) for a in ALGO_CHOICES)
 
 
@@ -56,7 +56,7 @@ def test_train_autosaves_and_evaluates_heldout(tmp_path):
 
     out = tmp_path / "m.pt"
     argv = [
-        "PSO",
+        "SPSO",
         "CMAES",
         "-d",
         "2",
@@ -93,55 +93,27 @@ def test_train_autosaves_and_evaluates_heldout(tmp_path):
         assert (tmp_path / name).exists(), name
     ck = torch.load(tmp_path / "m_upd00002.pt", weights_only=False)
     split = ck["split"]
-    assert (split["split"], split["fold"], split["n_folds"]) == ("cv", 2, 3)
+    assert (split["fold"], split["n_folds"]) == (2, 3)
+    assert ck["episode"]["fe_multiplier"] == 200 and ck["episode"]["n_source"] == 12
     assert {_parts(p)[0] for p in split["test_ids"]} == cv_folds()[2]
     assert {_parts(p)[0] for p in split["train_ids"]} == ALL_FUNCTIONS - cv_folds()[2]
     ev = ck["eval"]
     assert ev["update"] == 2
-    assert ev["eval/PSO_to_CMAES/n_problems"] == 1
-    assert "eval/PSO_to_CMAES/win_rate/translated_vs_population" in ev
-    assert "eval/PSO_to_CMAES/reward/coldtarget" in ev
-    assert "eval/PSO_to_CMAES/action/nonzero_frac" in ev
+    assert ev["eval/SPSO_to_CMAES/n_problems"] == 1
+    assert "eval/SPSO_to_CMAES/win_rate/translated_vs_population" in ev
+    assert "eval/SPSO_to_CMAES/reward/coldtarget" in ev
+    assert "eval/SPSO_to_CMAES/action/nonzero_frac" in ev
 
-    # Both loaders rebuild the trained weights, also from a checkpoint in the format
-    # that kept one encoder/decoder per algorithm (and a critic).
-    old = {k: v for k, v in ck.items() if k != "policy_state_dict"}
-
-    def renamed(state_dict):
-        names = {
-            "encoder": ("encoders", "PSO", "CMAES"),
-            "decoder": ("decoders", "CMAES", "PSO"),
-            "log_std": ("log_std", "CMAES", "PSO"),
-            "std_token_head": ("std_token_head", "CMAES", "PSO"),
-            "std_global_head": ("std_global_head", "CMAES", "PSO"),
-        }
-        result = {}
-        for key, value in state_dict.items():
-            base = "translator." if key.startswith("translator.") else ""
-            head, *rest = key.removeprefix(base).split(".")
-            if head == "log_std_max":  # newer than that format, which never had it
-                continue
-            group, used, unused = names[head]
-            for algo, v in ((used, value), (unused, torch.zeros(1))):
-                result[base + ".".join([group, algo, *rest])] = v
-        return result
-
-    old["state_dict"] = renamed(ck["state_dict"])
-    old["actor_critic_state_dict"] = {
-        **renamed(ck["policy_state_dict"]),
-        "critic.0.weight": torch.zeros(3),
-        "critic_encoders.PSO.x": torch.zeros(3),
-    }
-    torch.save(old, tmp_path / "old.pt")
-    for name in ("m_upd00002.pt", "old.pt"):
-        path = str(tmp_path / name)
-        for loaded, key in (
-            (load_translator(path), "state_dict"),
-            (load_policy(path), "policy_state_dict"),
-        ):
-            state = loaded.state_dict()
-            assert state.keys() == ck[key].keys()
-            assert all(torch.equal(v, ck[key][k]) for k, v in state.items())
+    # Both loaders rebuild the trained weights.
+    path = str(tmp_path / "m_upd00002.pt")
+    policy = load_policy(path)
+    assert policy.state_dict().keys() == ck["policy_state_dict"].keys()
+    assert all(torch.equal(v, ck["policy_state_dict"][k]) for k, v in policy.state_dict().items())
+    translator = load_translator(path)
+    assert all(
+        torch.equal(v, ck["policy_state_dict"][f"translator.{k}"])
+        for k, v in translator.state_dict().items()
+    )
 
 
 def test_cv_folds_partition_every_function_once_stratified():
@@ -173,6 +145,6 @@ def test_cv_split_is_recorded():
     p = argparse.ArgumentParser()
     add_scenario_args(p)
     p.add_argument("--switch-cdb", type=float, default=1.0)
-    args = p.parse_args(["--split", "cv", "--fold", "2", "--dims", "2"])
+    args = p.parse_args(["--fold", "2", "--dims", "2"])
     rec = split_record(args, *split_from_args(args))
-    assert (rec["split"], rec["fold"], rec["n_folds"], rec["split_seed"]) == ("cv", 2, 3, 0)
+    assert (rec["fold"], rec["n_folds"], rec["split_seed"]) == (2, 3, 0)

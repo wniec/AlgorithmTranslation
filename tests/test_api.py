@@ -3,13 +3,12 @@ callable ``main``, and the package ``__init__`` re-exports stay intact. These
 catch rename/move breakage (missing modules, dropped re-exports) cheaply.
 """
 
+import dataclasses
 import importlib
-
-import pytest
 
 
 def test_cli_modules_expose_main():
-    for name in ("train", "evaluate", "analyze", "headroom"):
+    for name in ("train", "evaluate", "analyze"):
         mod = importlib.import_module(f"algorithm_translation.cli.{name}")
         assert callable(mod.main), f"algorithm_translation.cli.{name}.main missing/not callable"
 
@@ -18,7 +17,6 @@ def test_package_reexports_intact():
     surface = {
         "rl.grpo": (
             "GRPOConfig",
-            "GRPOLog",
             "Group",
             "GroupCollector",
             "group_advantages",
@@ -55,15 +53,18 @@ def test_cli_accepts_negative_scientific_values():
     assert p.parse_args(["-d", "5"]).d == 5  # real options still parse
 
 
-def test_trainer_and_evaluator_share_the_budget_default():
-    from algorithm_translation.cli import evaluate, train
-
-    for mod in (train, evaluate):
-        assert mod.parse_args(["PSO", "CMAES"]).fe_multiplier == 1000
-
-
-def test_behaviour_analysis_shares_the_budget_default():
-    pytest.importorskip("plotly")  # the optional analysis group
+def test_evaluators_run_episodes_as_trained():
+    """Unset episode flags of the evaluators fall back to the checkpoint's configuration;
+    a given flag overrides only its own field."""
     from algorithm_translation.analysis import behaviour_analysis
+    from algorithm_translation.cli import evaluate, train
+    from algorithm_translation.cli.common import episode_config
 
-    assert behaviour_analysis.parse_args(["PSO", "CMAES"]).fe_multiplier == 1000
+    trained = train.parse_args(
+        ["SPSO", "CMAES", "--fe-multiplier", "300", "--n-individuals", "12",
+         "--switch-cdb", "4", "--aocc-decades", "6", "--endpoint-reward"]
+    ).episode  # fmt: skip
+    for mod in (evaluate, behaviour_analysis):
+        assert episode_config(mod.parse_args(["SPSO", "CMAES"]), trained) == trained
+        args = mod.parse_args(["SPSO", "CMAES", "--fe-multiplier", "100"])
+        assert episode_config(args, trained) == dataclasses.replace(trained, fe_multiplier=100)

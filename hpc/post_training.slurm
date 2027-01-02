@@ -4,11 +4,11 @@
 # Submitted by hpc/post_training.sh; partition, account and mail come from .env.
 #   post_training.slurm eval   OUT MANIFEST [eval options...]   (array: one model per task)
 #   post_training.slurm report OUT MANIFEST [eval options...]
-# `uv run eval` is single-process, so one core is enough.
+# `eval` runs its episodes over all cores of the job; the report needs only one.
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=1
-#SBATCH --mem=8G
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=32G
 #SBATCH --time=24:00:00
 #SBATCH --output=logs/%x-%j.out
 #SBATCH --error=logs/%x-%j.err
@@ -28,10 +28,12 @@ if [[ "${STAGE}" == eval ]]; then
   IFS=_ read -r algo1 algo2 _ <<< "${run}"
   dir="${OUT}/runs/${run}"
   mkdir -p "${dir}" "${OUT}/csv"
-  # A failed or cancelled rerun must not leave the old results looking current.
+  # A failed or cancelled rerun must not leave the old results looking current. (The
+  # finished episodes in <run>.csv.partial stay, for the next run to go on from.)
   rm -f "${dir}/.done" "${OUT}/csv/${run}.csv"
   echo "eval: ${model} | $*"
   "${UV[@]}" eval "${algo1}" "${algo2}" --model "${model}" "$@" \
+    --n-workers "${SLURM_CPUS_PER_TASK:-${N_WORKERS:-1}}" \
     --save "${OUT}/csv/${run}.csv" --analyze "${dir}"
   echo "$*" > "${dir}/.done"
   echo "done: ${run}"

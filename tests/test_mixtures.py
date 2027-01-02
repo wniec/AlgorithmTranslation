@@ -16,6 +16,7 @@ from algorithm_translation.cli.scenario import (
 )
 from algorithm_translation.models.prior import prior_native
 from algorithm_translation.rl.env import TranslationEnv
+from algorithm_translation.rl.episode import EpisodeConfig
 from algorithm_translation.suite import IOHSuite, problem_dim
 from algorithm_translation.suite.bbob_splits import ALL_FUNCTIONS, cv_folds
 from algorithm_translation.suite.mixtures import (
@@ -112,23 +113,16 @@ def test_eval_follows_the_checkpoint():
     p = argparse.ArgumentParser()
     add_scenario_args(p, for_eval=True)
     assert resolve_test_ids(p.parse_args([]), record) == test
-    # A checkpoint without a stored split cannot be evaluated.
-    with pytest.raises(SystemExit, match="no train/test split"):
-        resolve_test_ids(p.parse_args([]), None)
     # A checkpoint from before the test side was augmented keeps its stored test set.
     old = {**record, "test_ids": split_from_args(args)[1]}
     assert resolve_test_ids(p.parse_args([]), old) == old["test_ids"]
-    # One trained on warped values (the removed --rubber-ruler) is refused.
-    warped = {**record, "train_ids": [f"rr00001__{i}" for i in train]}
-    with pytest.raises(SystemExit, match="rubber-ruler"):
-        resolve_test_ids(p.parse_args([]), warped)
 
 
 def test_test_mixture_fraction_gives_models_the_same_held_out_problems():
     # A model trained on BBOB alone and one trained with mixtures, on the same fold.
     records = {}
     for frac in ("0", "0.9"):
-        args = _train_args("--split", "cv", "--dims", "2", "5", "--mixture-fraction", frac)
+        args = _train_args("--dims", "2", "5", "--mixture-fraction", frac)
         args.switch_cdb = 8.0
         records[frac] = split_record(args, *problem_sets(args))
     p = argparse.ArgumentParser()
@@ -146,7 +140,7 @@ def test_test_mixture_fraction_gives_models_the_same_held_out_problems():
 def test_test_dims_gives_models_trained_on_fewer_dims_the_same_held_out_problems():
     records = {}
     for dims in (["2", "3"], ["2", "3", "5"]):
-        args = _train_args("--split", "cv", "--dims", *dims, "--mixture-fraction", "0.9")
+        args = _train_args("--dims", *dims, "--mixture-fraction", "0.9")
         args.switch_cdb = 8.0
         records[len(dims)] = split_record(args, *problem_sets(args))
     p = argparse.ArgumentParser()
@@ -179,8 +173,7 @@ def test_env_scores_a_handoff_on_a_mixture():
         "CMAES",
         [pid],
         IOHSuite(),
-        fe_multiplier=300,
-        reward_mode="absolute",
+        EpisodeConfig(fe_multiplier=300, reward_mode="absolute"),
         seed=0,
     )
     obs = env.reset()

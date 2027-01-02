@@ -34,7 +34,7 @@
 #
 # Cross-validation: the CV_FOLDS (default 3) runs of a cell are the folds of a
 # k-fold cross-validation over BBOB functions (hpc/train.slurm: task s trains on
-# fold (s-1) mod CV_FOLDS of `--split cv`, stratified by BBOB group). Every cell uses
+# fold (s-1) mod CV_FOLDS of the function cross-validation, stratified by BBOB group). Every cell uses
 # the same folds, so cells stay comparable problem by problem. --array=1-(CV_FOLDS x
 # SEEDS_PER_FOLD) by default, task s on fold (s-1) mod CV_FOLDS.
 set -euo pipefail

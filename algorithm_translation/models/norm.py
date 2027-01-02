@@ -21,7 +21,7 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
-from algorithm_translation.state.schema import Struct
+from algorithm_translation.state.schema import Field, Struct, Unit
 
 _EPS = 1e-6
 # BBOB lives in [-5, 5]; floor the population scale well above zero so a
@@ -45,13 +45,18 @@ class NormContext:
     val_std: Tensor  # (B,)
 
     @classmethod
+    def from_state(cls, state) -> NormContext:
+        """The context of a (batched) ``CanonicalState``'s shared population."""
+        return cls.from_shared(state.positions, state.values)
+
+    @classmethod
     def from_shared(cls, positions: Tensor, values: Tensor) -> NormContext:
         # positions (B, N, D), values (B, N)
         center = positions.mean(dim=-2)  # (B, D)
         centered = positions - center.unsqueeze(-2)
         scale = centered.pow(2).mean(dim=(-2, -1)).sqrt().clamp_min(_SCALE_FLOOR)  # (B,)
         # Value statistics over the finite values only: an unevaluated point
-        # (inf, e.g. a budget-truncated BOBYQA cold start) carries no value and
+        # (inf, e.g. a cold start cut short by the budget) carries no value and
         # must not turn the whole context into NaN. Its normalized value then
         # clips to the top of the band, i.e. "worse than everything seen".
         # Same unbiased std as ``Tensor.std`` when every value is finite; a row
@@ -84,8 +89,6 @@ class NormContext:
         """A raw (float64) field as a network input: normalized, then float32."""
         if struct is Struct.MATRIX:  # (B, D, D)
             out = t / self.scale.reshape(-1, 1, 1).pow(2)
-        elif struct is Struct.SCALAR:  # (B,) e.g. sigma -> log(sigma / scale)
-            out = torch.log((t / self.scale).clamp_min(_EPS))
         elif struct is Struct.PER_PARTICLE:  # value-like feature
             out = (t - self.val_mean.unsqueeze(-1)) / self.val_std.unsqueeze(-1)
         elif position_like:  # PER_DIM (B,D) or PER_PARTICLE_PER_DIM (B,N,D)
@@ -94,33 +97,13 @@ class NormContext:
             out = t / self._s(t.dim())
         return _network_input(out)
 
-    def _derivative_unit(self, order: int, ndim: int) -> Tensor:
-        unit = self.val_std / self.scale.pow(order)
-        return unit.reshape((-1,) + (1,) * (ndim - 1))
-
-    def normalize_field(self, t: Tensor, field) -> Tensor:
-        """``normalize`` for a schema ``Field``, in the right units for objective
-        derivatives (``DERIVATIVE_ORDER``)."""
-        order = DERIVATIVE_ORDER.get(field.name)
-        if order is not None:
-            return _network_input(t / self._derivative_unit(order, t.dim()))
-        if field.name in DIMENSIONLESS:
+    def normalize_field(self, t: Tensor, field: Field) -> Tensor:
+        """``normalize`` for a schema ``Field``, by its ``unit``."""
+        if field.unit is Unit.LOG:
             return _network_input(torch.log(t.clamp_min(_EPS)))
-        return self.normalize(t, field.struct, field.name in POSITION_LIKE)
+        return self.normalize(t, field.struct, field.unit is Unit.POSITION)
 
-    def denormalize_field(self, t: Tensor, field) -> Tensor:
+    def denormalize_field(self, t: Tensor, field: Field) -> Tensor:
         """Raw units of a decoded per-particle field (B, N, D)."""
         out = t * self._s(t.dim())
-        return out + self._c(t.dim()) if field.name in POSITION_LIKE else out
-
-
-# Position-like canonical fields (centre + scale); everything else is a
-# displacement (scale only), a matrix, or a scalar.
-POSITION_LIKE = {"positions", "best_x", "pbest_x", "nbest_x", "mean", "archive"}
-# Derivatives of the objective (field -> order): a gradient is value/position,
-# a Hessian value/position^2, so they are scaled by the value spread and the
-# population's spread rather than treated as a displacement or a covariance.
-DERIVATIVE_ORDER = {"grad": 1, "hessian": 2}
-# Positive scalars without a unit (AMaLGaM's distribution multiplier): encoded
-# as a plain log, not relative to the population's spread like a step size.
-DIMENSIONLESS = {"c_mult"}
+        return out + self._c(t.dim()) if field.unit is Unit.POSITION else out

@@ -23,7 +23,6 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from algorithm_translation.optimizers.DE import ARATE
 from algorithm_translation.state.schema import Struct, get_spec
 
 
@@ -177,6 +176,8 @@ def to_canonical(algo: str, native: dict, device="cpu") -> CanonicalState:
     ``sigma``). ``augment_native`` produces exactly such a dict.
     """
     spec = get_spec(algo)
+    if spec.to_canonical is not None:
+        native = spec.to_canonical(native)
 
     def _get(native_key: str):
         if native_key not in native or native[native_key] is None:
@@ -203,19 +204,6 @@ def to_canonical(algo: str, native: dict, device="cpu") -> CanonicalState:
             t = t.reshape(-1, D)
         specific[f.name] = t
 
-    # CMA-ES: fold step-size into the covariance -> full search covariance Sigma.
-    if algo == "CMAES":
-        sigma = native.get("sigma")
-        if sigma is None:
-            raise ValueError("CMAES: missing native field 'sigma'")
-        specific["sigma_cov"] = specific["sigma_cov"] * float(sigma) ** 2
-
-    # MadDE: resize the archive to its fixed capacity round(ARATE * N) so the
-    # point-set has a constant size within each (algo, D, N) batch group.
-    if algo == "MADDE":
-        m_cap = max(1, int(round(ARATE * positions.shape[0])))
-        specific["archive"] = _resize_point_set(specific["archive"], m_cap, positions)
-
     # A swarm's personal-best values rank its personal bests
     # (``models/prior/cmaes.py``).
     aux: dict[str, Tensor] = {}
@@ -225,20 +213,6 @@ def to_canonical(algo: str, native: dict, device="cpu") -> CanonicalState:
             aux["pbest_y"] = pbest_y
 
     return CanonicalState(algo, positions, values, best_x, best_y, specific, aux)
-
-
-def _resize_point_set(points: Tensor, m_cap: int, positions: Tensor) -> Tensor:
-    """Resize a point-set to exactly ``m_cap`` rows, deterministically: truncate
-    if too many; if too few, cycle the existing points (or the population, when
-    the set is empty). Deterministic so the canonical state is reproducible."""
-    m = points.shape[0]
-    if m == m_cap:
-        return points
-    if m > m_cap:
-        return points[:m_cap]
-    src = points if m > 0 else positions
-    idx = torch.arange(m_cap, device=points.device) % src.shape[0]
-    return src[idx]
 
 
 def resample_population(
@@ -339,9 +313,8 @@ def from_canonical(state: CanonicalState) -> dict:
     """Serialize a (single, un-batched) ``CanonicalState`` into a numpy dict
     accepted by the target optimizer's ``set_data(**dict)``.
 
-    For CMA-ES the eigen-decomposition (``e_ve`` / ``e_va`` / ``d``) is derived
-    from the covariance so the warm-started search basis takes effect on the
-    very first post-switch generation rather than defaulting to the identity.
+    The spec's ``from_canonical`` hook (CMA-ES: splitting ``Sigma`` into
+    ``sigma`` and ``C``) runs last.
     """
     if state.positions.dim() != 2:
         raise ValueError("from_canonical expects a single un-batched state")
@@ -365,38 +338,14 @@ def from_canonical(state: CanonicalState) -> dict:
         else:
             native[f.native_key] = _np(val)
 
-    # CMA-ES: split the full search covariance Sigma back into the standard
-    # (sigma, C) pair with det(C)=1, and derive the sampling basis so the
-    # warm-started distribution takes effect on the first post-switch generation.
-    if state.algo == "CMAES":
-        sigma_cov = native.pop("cm")  # this field carried Sigma = sigma^2 * C
-        sigma_cov = 0.5 * (sigma_cov + sigma_cov.T)
-        eigvals, eigvecs = np.linalg.eigh(sigma_cov)
-        eigvals = np.maximum(eigvals, 1e-20)
-        log_det = float(np.mean(np.log(eigvals)))  # = (1/D) * logdet(Sigma)
-        sigma = float(np.exp(0.5 * log_det))  # det(C)=1 convention
-        sigma = float(np.clip(sigma, 1e-8, 1e8))
-        c_eigvals = eigvals / sigma**2
-        e_va = np.sqrt(c_eigvals)
-        native["cm"] = (eigvecs * c_eigvals) @ eigvecs.T  # C = Sigma / sigma^2
-        native["sigma"] = sigma
-        native["e_ve"] = eigvecs
-        native["e_va"] = e_va
-        native["d"] = e_va
-
+    if spec.from_canonical is not None:
+        native = spec.from_canonical(native)
     return native
 
 
 def warm_start_optimizer(opt, native: dict) -> None:
-    """Warm-start a freshly constructed optimizer from a native state dict.
-
-    ``set_data`` consumes most fields, but CMA-ES's ``set_data`` ignores
-    ``sigma`` (it is normally an init option), so we assign it explicitly when
-    present — otherwise the translated step-size would be silently dropped.
-    """
+    """Warm-start a freshly constructed optimizer from a native state dict."""
     opt.set_data(**native)
-    if native.get("sigma") is not None and hasattr(opt, "sigma"):
-        opt.sigma = float(native["sigma"])
 
 
 def collate(states: list[CanonicalState]) -> CanonicalState:

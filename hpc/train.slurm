@@ -5,7 +5,7 @@
 # Submit from the project root (hpc/submit.sh does): logs/ and models/ are relative to it.
 #SBATCH --nodes=1
 #SBATCH --ntasks=1                     # one training process; parallelism is via --n-workers, not MPI
-#SBATCH --cpus-per-task=48             # 46 rollout workers + main + headroom; keep >= (--n-workers + 1)
+#SBATCH --cpus-per-task=48             # 46 rollout workers + main + spare; keep >= (--n-workers + 1)
 #SBATCH --mem-per-cpu=2G
 #SBATCH --time=72:00:00                # 120 updates; adjust to your measured s/upd (watch the tqdm bar)
 #SBATCH --output=logs/%x-%j.out
@@ -31,7 +31,7 @@ if [[ -n "${SLURM_ARRAY_TASK_ID:-}" ]]; then
   RUN_NAME="${RUN_NAME}_s${SEED}"
 fi
 # Every run holds out BBOB functions: a CV_FOLDS-fold (default 3) cross-validation over
-# them (--split cv). In a job array task s trains on fold (s-1) mod CV_FOLDS, so
+# them.  In a job array task s trains on fold (s-1) mod CV_FOLDS, so
 # --array=1-k covers every fold once and --array=1-(k*n) trains n different seeds on
 # every fold (hpc/cv_array.sh); a single job trains on fold 0.
 CV_FOLDS="${CV_FOLDS:-3}"
@@ -40,7 +40,7 @@ CV_FOLDS="${CV_FOLDS:-3}"
   exit 2; }
 FOLD=0
 [[ -n "${SLURM_ARRAY_TASK_ID:-}" ]] && FOLD="$(( (SEED - 1) % CV_FOLDS ))"
-CV_ARGS=(--split cv --n-folds "${CV_FOLDS}" --fold "${FOLD}")
+CV_ARGS=(--n-folds "${CV_FOLDS}" --fold "${FOLD}")
 # MODEL_DIR (exported by the submitting shell) keeps each sweep's checkpoints in
 # their own folder, models/sweeps/<sweep>/, where hpc/post_training.sh finds them
 # with SWEEP=<sweep>. Plain hpc/submit.sh runs stay in models/.

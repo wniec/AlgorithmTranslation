@@ -27,7 +27,6 @@ class SPSO(SubOptimizer):
 
         max_gens = max(1, int(np.ceil(self.max_function_evaluations / self.n_individuals)))
         self._w = 0.9 - 0.5 * (np.arange(max_gens) + 1.0) / max_gens  # 0.9 -> 0.4
-        self._n_generations = 0
         self._shape = (self.n_individuals, self.ndim_problem)
 
     def initialize(self, v=None, x=None, y=None, p_x=None, p_y=None):
@@ -93,51 +92,34 @@ class SPSO(SubOptimizer):
             v, x, y, p_x, p_y = self.iterate(v, x, y, p_x, p_y)
         return self._collect(fitness)
 
-    def _collect(self, fitness):
-        result = super()._collect(fitness)
-        result["_n_generations"] = self._n_generations
-        return result
-
-    def set_data(self, x=None, y=None, best_x=None, best_y=None, **kwargs):
+    def _load_warm_start(self, x, y, *, best_x=None, best_y=None, **fields) -> dict:
         if x is None or y is None or len(x) < self.n_individuals:
-            self._warm_start = {}
-        else:
-            idx = np.argsort(y)[: self.n_individuals]
-            x_sub = x[idx]
-            y_sub = y[idx]
+            return {}
+        idx = np.argsort(y)[: self.n_individuals]
+        x_sub, y_sub = x[idx], y[idx]
 
-            # ``idx`` reorders/truncates x/y; any per-particle field passed
-            # alongside them (v, p_x, p_y) must be reindexed by the same
-            # idx to stay attached to the right particle, not used as-is.
-            def _reindexed(key, fallback):
-                arr = kwargs.get(key)
-                if arr is not None and len(arr) == len(x):
-                    return arr[idx]
-                return fallback()
+        # ``idx`` reorders/truncates x/y; any per-particle field passed
+        # alongside them (v, p_x, p_y) must be reindexed by the same
+        # idx to stay attached to the right particle, not used as-is.
+        def _reindexed(key, fallback):
+            arr = fields.get(key)
+            if arr is not None and len(arr) == len(x):
+                return arr[idx]
+            return fallback()
 
-            # A population hand-off *without* velocities (population only, or a
-            # non-PSO source) starts the swarm at rest, NOT with random velocity.
-            # Random dispersal velocity flings an already-converged inherited
-            # swarm off its good point, making that baseline pathologically
-            # weak — so the relative reward for any ``* -> PSO`` switch could
-            # never go negative (translated, near-zero velocities always beat it).
-            # Zero is the neutral hand-off; a *cold* start (empty warm-start ->
-            # ``initialize``) still uses random velocity, standard PSO.
-            v = _reindexed("v", lambda: np.zeros(self._shape))
-            p_x = _reindexed("p_x", lambda: np.copy(x_sub))
-            p_y = _reindexed("p_y", lambda: np.copy(y_sub))
-            if best_x is not None:
-                slot = self.rng_initialization.integers(self.n_individuals)
-                p_x[slot] = np.copy(best_x)
-                p_y[slot] = float(best_y) if best_y is not None else float("inf")
-            self._warm_start = {
-                "v": v,
-                "x": x_sub,
-                "y": y_sub,
-                "p_x": p_x,
-                "p_y": p_y,
-            }
+        # A population hand-off *without* velocities (population only, or a
+        # non-PSO source) starts the swarm at rest, NOT with random velocity.
+        # Random dispersal velocity flings an already-converged inherited
+        # swarm off its good point, making that baseline pathologically
+        # weak — so the relative reward for any ``* -> SPSO`` switch could
+        # never go negative (translated, near-zero velocities always beat it).
+        # Zero is the neutral hand-off; a *cold* start (empty warm-start ->
+        # ``initialize``) still uses random velocity, standard PSO.
+        v = _reindexed("v", lambda: np.zeros(self._shape))
+        p_x = _reindexed("p_x", lambda: np.copy(x_sub))
+        p_y = _reindexed("p_y", lambda: np.copy(y_sub))
         if best_x is not None:
-            self.best_so_far_x = np.copy(best_x)
-        if best_y is not None:
-            self.best_so_far_y = float(best_y)
+            slot = self.rng_initialization.integers(self.n_individuals)
+            p_x[slot] = np.copy(best_x)
+            p_y[slot] = float(best_y) if best_y is not None else float("inf")
+        return {"v": v, "x": x_sub, "y": y_sub, "p_x": p_x, "p_y": p_y}

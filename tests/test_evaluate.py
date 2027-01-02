@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 import torch
 
+from algorithm_translation.checkpoint import make_checkpoint
 from algorithm_translation.cli import evaluate
 from algorithm_translation.evaluation.ert import ERT_TARGETS
 from algorithm_translation.evaluation.heldout import (
@@ -16,31 +17,30 @@ from algorithm_translation.evaluation.heldout import (
     REFERENCES,
     heldout_metrics,
     play_episode,
-    translate_with_action,
 )
 from algorithm_translation.models.norm import NormContext
+from algorithm_translation.rl.episode import EpisodeConfig
 from algorithm_translation.rl.policy import TranslationPolicy
 from algorithm_translation.state.canonical import collate, to_canonical
 from algorithm_translation.suite import IOHSuite, build_problem_ids
-from algorithm_translation.train_loop import make_checkpoint
 
 
 def _policy(**kw):
-    return TranslationPolicy("PSO", "CMAES", hidden=32, n_layers=1, **kw).eval()
+    return TranslationPolicy("SPSO", "CMAES", hidden=32, n_layers=1, **kw).eval()
 
 
 def _play(translator, function, dim, problem_idx=0, **kw):
     pid = build_problem_ids({function}, dims=[dim], instances=[1])[0]
-    options = {"fe_multiplier": 300, "n_source": 12, "n_target": 12, "seed": 0, **kw}
-    return play_episode(translator, pid, IOHSuite(), problem_idx=problem_idx, **options)
+    config = EpisodeConfig(fe_multiplier=300, n_source=12, n_target=12)
+    return play_episode(translator, pid, IOHSuite(), config, problem_idx=problem_idx, seed=0, **kw)
 
 
-def test_translate_with_action_matches_translate(pso_native):
+def test_hand_off_mean_matches_translate(pso_native):
     translator = _policy().translator
-    state = to_canonical("PSO", pso_native)
-    out, action = translate_with_action(translator, state)
+    state = to_canonical("SPSO", pso_native)
+    out, action = translator.hand_off_mean(state)
     batch = collate([state])
-    ctx = NormContext.from_shared(batch.positions, batch.values)
+    ctx = NormContext.from_state(batch)
     with torch.no_grad():
         ref = translator.translate(batch, ctx).index(0)
     assert out.algo == "CMAES" and out.specific.keys() == ref.specific.keys()
@@ -137,13 +137,12 @@ def test_correction_size_without_a_factor():
 
 def test_correction_columns_only_where_the_target_has_them():
     def columns(target):
-        translator = TranslationPolicy("PSO", target, hidden=16, n_layers=1).eval().translator
+        translator = TranslationPolicy("SPSO", target, hidden=16, n_layers=1).eval().translator
         row = _play(translator, 1, 3).row
         assert "action/rms" in heldout_metrics([row])
         return {k for k in ("factor_rms", "cov_change") if k in row}
 
     assert columns("AMALGAM") == {"factor_rms", "cov_change"}
-    assert columns("BOBYQA") == {"factor_rms"}  # a Hessian, no search covariance
     assert columns("UMDA") == set()
 
 
@@ -161,22 +160,22 @@ def test_aocc_win_rate_counts_ties_half_and_groups_by_function():
     assert m["by_fn/f01/win_rate/aocc_vs_prior"] == 0.5
     assert m["by_fn/f02/win_rate/aocc_vs_prior"] == 0.5
     assert math.isclose(m["by_fn/mix/reward/relative"], 0.4)
-    # Final values tie exactly: the old strict win rate scores that as a loss.
-    assert m["win_rate/translated_vs_prior"] == 0.0 and m["tie_rate/final_vs_prior"] == 1.0
+    # Final values tie exactly: a tie counts half, as for AOCC.
+    assert m["win_rate/translated_vs_prior"] == 0.5 and m["tie_rate/final_vs_prior"] == 1.0
 
 
 def test_eval_analyze_runs_every_analysis_on_the_same_episodes(tmp_path):
-    pytest.importorskip("plotly")
     model = tmp_path / "m.pt"
-    split = {"scenario": "lopo", "train_ids": [], "test_ids": ["bbob_f001_i01_d02"] * 2}
+    split = {"train_ids": [], "test_ids": ["bbob_f001_i01_d02"] * 2}
     torch.save(make_checkpoint(_policy(), split), model)
     out = tmp_path / "out"
     evaluate.main([
-        "PSO", "CMAES", "--model", str(model), "-d", "2",
+        "SPSO", "CMAES", "--model", str(model), "-d", "2",
         "--fe-multiplier", "100", "--n-individuals", "12", "--max-problems", "2",
         "--analyze", str(out),
     ])  # fmt: skip
-    for name in ("eval.csv", "episodes.csv", "episodes_gain.png", "summary.md"):
+    # Figures: HTML always, a PNG only where kaleido finds Chrome.
+    for name in ("eval.csv", "episodes.csv", "episodes_gain.html", "summary.md"):
         assert (out / name).exists()
     for name in ("dynamics.html", "geometry.html", "latent.html", "summary.md"):
         assert (out / "behaviour" / name).exists()
@@ -191,7 +190,7 @@ def test_eval_refuses_a_model_of_another_pair(tmp_path):
     model = tmp_path / "m.pt"
     torch.save(make_checkpoint(_policy(), {}), model)
     with pytest.raises(SystemExit):
-        evaluate.main(["CMAES", "PSO", "--model", str(model)])
+        evaluate.main(["CMAES", "SPSO", "--model", str(model)])
 
 
 def test_references_are_the_optimizers_alone():

@@ -21,8 +21,13 @@ point sets.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
+
+import numpy as np
+
+from algorithm_translation.optimizers.DE import ARATE
 
 
 class Struct(Enum):
@@ -32,7 +37,7 @@ class Struct(Enum):
     PER_PARTICLE = "pp"  # (N,)   e.g. the population's objective values
     PER_DIM = "pd"  # (D,)   e.g. distribution mean, evolution paths
     MATRIX = "mat"  # (D, D) e.g. covariance matrix
-    SCALAR = "scalar"  # ()     e.g. BOBYQA's trust-region radius
+    SCALAR = "scalar"  # ()     e.g. AMaLGaM's distribution multiplier
     POINT_SET = "set"  # (M, D) a variable-size set of points, M independent of N
     #                          (e.g. a DE external archive). M is fixed per (D, N)
     #                          group (capacity = round(ARATE * N)).
@@ -52,18 +57,36 @@ class Role(Enum):
     STD = "std"  # (D,) per-coordinate std of a diagonal search distribution
 
 
+class Unit(Enum):
+    """How a field is normalized into the model's frame (``models/norm.py``)."""
+
+    POSITION = "position"  # centred on the population and scaled by its spread
+    DISPLACEMENT = "displacement"  # scaled only (a matrix by scale^2)
+    LOG = "log"  # a positive dimensionless scalar, encoded as its plain log
+
+
 @dataclass(frozen=True)
 class Field:
     name: str  # canonical field name
     struct: Struct
     native_key: str  # key in the optimizer's warm-start / attribute dict
     role: Role | None = None
+    unit: Unit = Unit.DISPLACEMENT
+
+
+# native dict -> native dict, the same keys with values in canonical form.
+NativeHook = Callable[[dict], dict]
 
 
 @dataclass(frozen=True)
 class StateSpec:
     algo: str  # optimizer registry name (matches algorithm_translation.optimizers.PORTFOLIO)
     specific: tuple[Field, ...]
+    # Optional conversions around the generic field mapping of ``state/canonical.py``:
+    # ``to_canonical`` rewrites the source's native dict before its fields are read,
+    # ``from_canonical`` rewrites the native dict built from a canonical state.
+    to_canonical: NativeHook | None = None
+    from_canonical: NativeHook | None = None
 
     def with_role(self, role: Role) -> Field | None:
         """The specific field declared with ``role``, or None."""
@@ -71,6 +94,44 @@ class StateSpec:
             if f.role is role:
                 return f
         return None
+
+
+# --------------------------------------------------------------------------- #
+# Per-optimizer conversions                                                    #
+# --------------------------------------------------------------------------- #
+
+
+def _cmaes_to_canonical(native: dict) -> dict:
+    """Fold the step size into the covariance: ``cm`` carries ``Sigma = sigma^2 C``."""
+    if native.get("cm") is None:
+        return native  # reported as a missing field by the generic conversion
+    if native.get("sigma") is None:
+        raise ValueError("CMAES: missing native field 'sigma'")
+    return {**native, "cm": np.asarray(native["cm"], float) * float(native["sigma"]) ** 2}
+
+
+def _cmaes_from_canonical(native: dict) -> dict:
+    """Split the search covariance ``Sigma`` (carried as ``cm``) back into the standard
+    ``(sigma, C)`` pair with ``det(C) = 1``: ``sigma = det(Sigma)^(1/2D)``."""
+    cov = np.asarray(native["cm"], float)
+    eigvals, eigvecs = np.linalg.eigh(0.5 * (cov + cov.T))
+    eigvals = np.maximum(eigvals, 1e-20)
+    sigma = float(np.clip(np.exp(0.5 * np.mean(np.log(eigvals))), 1e-8, 1e8))
+    return {**native, "cm": (eigvecs * (eigvals / sigma**2)) @ eigvecs.T, "sigma": sigma}
+
+
+def _madde_to_canonical(native: dict) -> dict:
+    """Resize the archive to its capacity ``round(ARATE * N)``, so the point set has a
+    constant size within each (algo, D, N) batch group: truncate if too many; if too
+    few, cycle the existing points (or the population, when the archive is empty).
+    Deterministic, so the canonical state is reproducible."""
+    if native.get("archive") is None or native.get("x") is None:
+        return native
+    x = np.asarray(native["x"], float)
+    archive = np.asarray(native["archive"], float).reshape(-1, x.shape[-1])
+    capacity = max(1, int(round(ARATE * len(x))))
+    source = archive if len(archive) else x
+    return {**native, "archive": source[np.arange(capacity) % len(source)]}
 
 
 # --------------------------------------------------------------------------- #
@@ -82,11 +143,11 @@ class StateSpec:
 # personal-best positions (the swarm's memory). The personal-best *values*
 # (p_y) are objective-valued, so set_data fills them from defaults rather than
 # the translator decoding raw fitness values.
-PSO_SPEC = StateSpec(
-    algo="PSO",
+SPSO_SPEC = StateSpec(
+    algo="SPSO",
     specific=(
         Field("velocity", Struct.PER_PARTICLE_PER_DIM, "v"),
-        Field("pbest_x", Struct.PER_PARTICLE_PER_DIM, "p_x"),
+        Field("pbest_x", Struct.PER_PARTICLE_PER_DIM, "p_x", unit=Unit.POSITION),
     ),
 )
 
@@ -99,11 +160,13 @@ PSO_SPEC = StateSpec(
 CMAES_SPEC = StateSpec(
     algo="CMAES",
     specific=(
-        Field("mean", Struct.PER_DIM, "mean", role=Role.MEAN),
+        Field("mean", Struct.PER_DIM, "mean", role=Role.MEAN, unit=Unit.POSITION),
         Field("sigma_cov", Struct.MATRIX, "cm", role=Role.COVARIANCE),
         Field("p_c", Struct.PER_DIM, "p_c"),
         Field("p_s", Struct.PER_DIM, "p_s"),
     ),
+    to_canonical=_cmaes_to_canonical,
+    from_canonical=_cmaes_from_canonical,
 )
 
 
@@ -114,25 +177,8 @@ CMAES_SPEC = StateSpec(
 # are not translated; the population is the shared field.
 MADDE_SPEC = StateSpec(
     algo="MADDE",
-    specific=(Field("archive", Struct.POINT_SET, "archive"),),
-)
-
-
-# BOBYQA (model-based trust region) translates its local quadratic surrogate,
-# centred on the current best point: the model gradient ``grad`` and Hessian
-# ``hessian`` (its analogue of CMA-ES's covariance — curvature of the local
-# model rather than a sampling shape), plus the trust-region radius ``radius``
-# (its step-scale analogue of CMA-ES's sigma). The interpolation set itself is
-# the shared population (positions/values), so it is carried, not translated.
-# Into BOBYQA, the model is fitted to the handed-over points and the decoder
-# predicts a residual around it (``algorithm_translation/models/prior/bobyqa.py``).
-BOBYQA_SPEC = StateSpec(
-    algo="BOBYQA",
-    specific=(
-        Field("grad", Struct.PER_DIM, "grad"),
-        Field("hessian", Struct.MATRIX, "hessian"),
-        Field("radius", Struct.SCALAR, "radius"),
-    ),
+    specific=(Field("archive", Struct.POINT_SET, "archive", unit=Unit.POSITION),),
+    to_canonical=_madde_to_canonical,
 )
 
 
@@ -146,7 +192,7 @@ BOBYQA_SPEC = StateSpec(
 UMDA_SPEC = StateSpec(
     algo="UMDA",
     specific=(
-        Field("mean", Struct.PER_DIM, "mean", role=Role.MEAN),
+        Field("mean", Struct.PER_DIM, "mean", role=Role.MEAN, unit=Unit.POSITION),
         Field("std", Struct.PER_DIM, "std", role=Role.STD),
     ),
 )
@@ -154,37 +200,20 @@ UMDA_SPEC = StateSpec(
 AMALGAM_SPEC = StateSpec(
     algo="AMALGAM",
     specific=(
-        Field("mean", Struct.PER_DIM, "mean", role=Role.MEAN),
+        Field("mean", Struct.PER_DIM, "mean", role=Role.MEAN, unit=Unit.POSITION),
         Field("cov", Struct.MATRIX, "cov", role=Role.COVARIANCE),
         Field("ams_shift", Struct.PER_DIM, "ams_shift"),
-        Field("c_mult", Struct.SCALAR, "c_mult", role=Role.COV_SCALE),
-    ),
-)
-
-
-# L-BFGS (finite-difference quasi-Newton) translates the quadratic model its
-# memory represents: the gradient at the current point, the Hessian
-# approximation B = H^-1 and its step-length cap. These are BOBYQA's model
-# fields, so the two share the computed prior (``models/prior/bobyqa.py``).
-LBFGS_SPEC = StateSpec(
-    algo="LBFGS",
-    specific=(
-        Field("grad", Struct.PER_DIM, "grad"),
-        Field("hessian", Struct.MATRIX, "hessian"),
-        Field("radius", Struct.SCALAR, "radius"),
+        Field("c_mult", Struct.SCALAR, "c_mult", role=Role.COV_SCALE, unit=Unit.LOG),
     ),
 )
 
 
 _SPECS: dict[str, StateSpec] = {
-    "PSO": PSO_SPEC,
-    "SPSO": PSO_SPEC,
+    "SPSO": SPSO_SPEC,
     "CMAES": CMAES_SPEC,
     "MADDE": MADDE_SPEC,
-    "BOBYQA": BOBYQA_SPEC,
     "UMDA": UMDA_SPEC,
     "AMALGAM": AMALGAM_SPEC,
-    "LBFGS": LBFGS_SPEC,
 }
 
 

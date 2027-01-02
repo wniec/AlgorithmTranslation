@@ -15,7 +15,8 @@ ALGO_CHOICES = sorted(a for a in PORTFOLIO if has_spec(a))
 
 # argparse only recognizes "-1" / "-0.5" as negative numbers, so a value such as
 # "-1e-3" is taken for an option and the flag before it reports "expected one
-# argument". Also accept scientific notation.
+# argument". Also accept scientific notation. ``_negative_number_matcher`` is private
+# argparse API: tests/test_api.py pins the behaviour, so an upgrade that breaks it fails.
 _NEGATIVE_NUMBER = re.compile(r"^-(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$")
 
 
@@ -25,23 +26,3 @@ def make_parser(**kwargs) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(**kwargs)
     parser._negative_number_matcher = _NEGATIVE_NUMBER
     return parser
-
-
-def add_population_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument(
-        "--n-individuals",
-        type=int,
-        default=None,
-        help="population size of both algorithms; omit to let each use its own default",
-    )
-    p.add_argument("--n-individuals-a", type=int, default=None, help="override it for algo_a")
-    p.add_argument("--n-individuals-b", type=int, default=None, help="override it for algo_b")
-
-
-def population_sizes(args) -> tuple[int | None, int | None]:
-    """The source's and the target's population size (``add_population_args``)."""
-
-    def pick(override):
-        return override if override is not None else args.n_individuals
-
-    return pick(args.n_individuals_a), pick(args.n_individuals_b)

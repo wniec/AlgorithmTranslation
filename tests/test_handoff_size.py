@@ -8,8 +8,9 @@ import numpy as np
 import torch
 
 from algorithm_translation.models.prior import prior_native
-from algorithm_translation.optimizers.TR import BOBYQA
+from algorithm_translation.optimizers.ES import CMAES
 from algorithm_translation.rl.env import TranslationEnv
+from algorithm_translation.rl.episode import EpisodeConfig
 from algorithm_translation.rl.policy import TranslationPolicy
 from algorithm_translation.runs import default_population, handoff_size, shared_handoff
 from algorithm_translation.suite import IOHSuite, build_problem_ids
@@ -25,61 +26,61 @@ def _cfg(D):
 
 
 def test_default_population_is_the_algorithms_own():
-    assert default_population("BOBYQA", _cfg(10), 10_000) == 21  # Powell's 2D + 1
+    assert default_population("CMAES", _cfg(10), 10_000) == 10  # 4 + floor(3 ln D)
     assert default_population("MADDE", _cfg(10), 10_000) == 200  # NPm·D², NPm = 2
     assert default_population("MADDE", _cfg(10), 150) == 150  # capped by the budget
 
 
 def test_handoff_size_caps_at_the_default_and_never_upsamples():
     native = {"x": np.zeros((180, 10))}
-    assert handoff_size("BOBYQA", _cfg(10), 10_000, None, native) == 21
-    assert handoff_size("BOBYQA", _cfg(10), 10_000, None, {"x": np.zeros((8, 10))}) == 8
-    assert handoff_size("BOBYQA", _cfg(10), 10_000, 40, native) == 40  # explicit: exact
-    assert handoff_size("BOBYQA", _cfg(10), 10_000, None, {}) is None  # nothing to hand over
+    assert handoff_size("CMAES", _cfg(10), 10_000, None, native) == 10
+    assert handoff_size("CMAES", _cfg(10), 10_000, None, {"x": np.zeros((8, 10))}) == 8
+    assert handoff_size("CMAES", _cfg(10), 10_000, 40, native) == 40  # explicit: exact
+    assert handoff_size("CMAES", _cfg(10), 10_000, None, {}) is None  # nothing to hand over
 
 
 def test_population_handoff_keeps_the_best_points():
     rng = np.random.default_rng(0)
     x, y = rng.normal(size=(50, 3)), rng.normal(size=50)
     native = {"x": x, "y": y, "best_x": x[y.argmin()], "best_y": y.min()}
-    out = shared_handoff(native, 7, "BOBYQA")
+    out = shared_handoff(native, "CMAES", 7)
     assert out["x"].shape == (7, 3)
     assert np.allclose(np.sort(out["y"]), np.sort(y)[:7])
-    assert shared_handoff(native)["x"] is x  # no size: unchanged
+    assert shared_handoff(native, "CMAES")["x"] is x  # no size: unchanged
 
 
-def test_madde_to_bobyqa_hands_over_bobyqas_default_population():
+def test_madde_to_cmaes_hands_over_cmaes_default_population():
     """The run that prompted this: MadDE (2·D² = 200 points at D=10) into
-    BOBYQA with no population size given. BOBYQA starts from its default 21
+    a target with a small population and no size given. CMA-ES gets its default 10
     points, in the translated hand-off and in the relative baseline alike."""
     env = TranslationEnv(
         "MADDE",
-        "BOBYQA",
+        "CMAES",
         build_problem_ids({1}, dims=[10], instances=[1]),
         IOHSuite(),
-        fe_multiplier=300,
+        EpisodeConfig(fe_multiplier=300),
         seed=0,
     )
     obs = env.reset()
-    assert len(obs["native"]["x"]) > 21
-    assert obs["target_n"] == 21
+    assert len(obs["native"]["x"]) > 10
+    assert obs["target_n"] == 10
 
     starts = []
-    setup = BOBYQA._setup
+    load = CMAES._load_warm_start
 
-    def spy(self):
-        setup(self)
-        starts.append(len(self._X))
+    def spy(self, x, y, **fields):
+        starts.append(len(x))
+        return load(self, x, y, **fields)
 
-    BOBYQA._setup = spy
+    CMAES._load_warm_start = spy
     try:
-        ac = TranslationPolicy("MADDE", "BOBYQA")
+        ac = TranslationPolicy("MADDE", "CMAES")
         env.evaluate_action(ac.act_group(obs, 1, seed=0).natives[0])
-        baseline = prior_native("MADDE", obs["native"], "BOBYQA", obs["target_n"])
+        baseline = prior_native("MADDE", obs["native"], "CMAES", obs["target_n"])
         env.evaluate_action(baseline)
     finally:
-        BOBYQA._setup = setup
-    assert starts and all(n == 21 for n in starts), starts
+        CMAES._load_warm_start = load
+    assert starts and all(n == 10 for n in starts), starts
 
 
 # --- a larger target population is filled from the source's best evaluations
@@ -127,7 +128,7 @@ def test_handoff_size_counts_the_pool():
     )  # first row duplicates x, row 1 is all zeros too
     native = {"x": x, "pool_x": pool[0], "pool_y": pool[1]}
     # 8 rows of x are one distinct point; the pool adds 29 new ones.
-    assert handoff_size("BOBYQA", _cfg(10), 10_000, None, native) == 21
+    assert handoff_size("CMAES", _cfg(10), 10_000, None, native) == 10
     assert handoff_size("MADDE", _cfg(10), 10_000, None, native) == 8 + 29
 
 
@@ -140,7 +141,7 @@ def test_cmaes_to_amalgam_hands_over_amalgams_population_of_real_points():
         "AMALGAM",
         build_problem_ids({1}, dims=[5], instances=[1]),
         IOHSuite(),
-        fe_multiplier=300,
+        EpisodeConfig(fe_multiplier=300),
         seed=0,
     )
     obs = env.reset()
@@ -153,7 +154,7 @@ def test_cmaes_to_amalgam_hands_over_amalgams_population_of_real_points():
     ac = TranslationPolicy("CMAES", "AMALGAM")
     translated = ac.act_group(obs, 1, seed=0).natives[0]
     prior = prior_native("CMAES", native, "AMALGAM", obs["target_n"])
-    population = shared_handoff(native, obs["target_n"], "AMALGAM")
+    population = shared_handoff(native, "AMALGAM", obs["target_n"])
     for out in (translated, prior, population):
         assert len(out["x"]) == n_amalgam
         assert all(np.asarray(r).tobytes() in evaluated for r in out["x"])

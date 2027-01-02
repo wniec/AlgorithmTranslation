@@ -30,28 +30,26 @@ deterministic action and, per run, the FE at which each precision target was rea
 
 from __future__ import annotations
 
-import copy
 from dataclasses import dataclass
 
 import numpy as np
 import torch
 
 from algorithm_translation.evaluation.ert import ERT_TARGETS, fe_to_targets
-from algorithm_translation.models.norm import NormContext
+from algorithm_translation.evaluation.runner import Task, run_tasks
 from algorithm_translation.models.prior import has_prior
-from algorithm_translation.rl.episode import WarmUp, start_source, warm_up
+from algorithm_translation.rl.episode import EpisodeConfig, WarmUp, start_source, warm_up
 from algorithm_translation.rl.scoring import SwitchScorer
 from algorithm_translation.runs import make_optimizer, shared_handoff
 from algorithm_translation.seeding import Stream, derive_seed
 from algorithm_translation.state.canonical import (
     CanonicalState,
-    collate,
     from_canonical,
     native_pool,
     to_canonical,
 )
 from algorithm_translation.state.schema import Role, get_spec, has_covariance
-from algorithm_translation.suite import IOHSuite
+from algorithm_translation.suite.mixtures import is_mixture
 
 HANDOFFS = ("translated", "prior", "population", "cold")
 # Runs of one optimizer alone over the whole budget (no switch).
@@ -85,27 +83,6 @@ def ert_columns(start: WarmUp, results: dict) -> dict:
     return cols
 
 
-def translate_with_action(
-    translator,
-    state: CanonicalState,
-    n_target: int | None = None,
-    rng: np.random.Generator | None = None,
-    pool=None,
-) -> tuple[CanonicalState, np.ndarray]:
-    """Translate ``state`` deterministically (``Translator.hand_off``, as in training)
-    and also return the action: the flat normalized coordinates the decoder emits. For
-    a target with a computed prior these are the residual around it, so an all-zero
-    action means "prior only"."""
-    batch = collate([state])
-    ctx = NormContext.from_shared(batch.positions, batch.values)
-    with torch.no_grad():
-        z = translator.encode(batch, ctx)
-        coords = translator.decoder.action_mean(z, batch.positions, ctx)
-        rng = rng or np.random.default_rng(0)
-        out = translator.hand_off(coords, batch, ctx, n_target, rng, pool)
-    return out, coords[0].cpu().numpy()
-
-
 def correction_columns(
     decoder, action: np.ndarray, dim: int, translated: dict, prior: dict
 ) -> dict:
@@ -121,12 +98,8 @@ def correction_columns(
     ``translated`` and ``prior`` are the two hand-offs' native states."""
     cols = {}
     if decoder.prior is not None and decoder.prior.uses_factor:
-        cols["factor_rms"] = 0.0
-        end = 0
-        for name, shape in decoder.layout(dim, 1):
-            start, end = end, end + int(np.prod(shape))
-            if name == "cov_L":
-                cols["factor_rms"] = float(np.sqrt(np.mean(action[start:end] ** 2)))
+        factor = decoder.split(torch.as_tensor(action).reshape(1, -1), dim, 1).get("cov_L")
+        cols["factor_rms"] = 0.0 if factor is None else float(factor.pow(2).mean().sqrt())
     if has_covariance(decoder.algo):
         field = get_spec(decoder.algo).with_role(Role.COVARIANCE)
         new, old = (
@@ -189,28 +162,23 @@ class Episode:
 
 
 def start_heldout(
-    translator,
+    source_algo: str,
+    target_algo: str,
     problem_id: str,
     suite,
+    config: EpisodeConfig,
     *,
-    fe_multiplier: int,
-    n_source: int | None,
-    n_target: int | None,
     seed: int,
     problem_idx: int,
     seed_rep: int = 0,
-    switch_cdb: float = 1.0,
 ) -> WarmUp | None:
     """The source's run up to the switch of one held-out episode. ``seed_rep`` re-runs
     the same problem and switch point with different optimizer seeds."""
     return warm_up(
         suite.get_problem(problem_id),
-        translator.algo_a,
-        translator.algo_b,
-        fe_multiplier=fe_multiplier,
-        n_source=n_source,
-        n_target=n_target,
-        switch_cdb=switch_cdb,
+        source_algo,
+        target_algo,
+        config,
         episode_seed=derive_seed(seed, problem_idx, Stream.EPISODE),
         warmup_seed=derive_seed(seed, problem_idx, Stream.WARMUP, seed_rep),
     )
@@ -220,48 +188,51 @@ def play_episode(
     translator,
     problem_id: str,
     suite,
+    config: EpisodeConfig,
     *,
     seed: int,
     problem_idx: int,
     seed_rep: int = 0,
-    reward_measure: str = "aocc",
-    aocc_decades: float = 4.0,
     source_only: bool = False,
-    **start_options,
 ) -> Episode | None:
     """Run one held-out episode under every hand-off, all with the same post-switch seed.
-    None when the source has no full state at the switch.
-
-    ``start_options``: ``fe_multiplier``, ``n_source``, ``n_target`` and ``switch_cdb``
-    of ``start_heldout``, which should match training."""
+    None when the source has no full state at the switch. ``config`` should be the
+    training one; its reward mode and seeds are not used: every run is
+    scored on its own (``absolute``) under one seed."""
     start = start_heldout(
-        translator,
+        translator.algo_a,
+        translator.algo_b,
         problem_id,
         suite,
+        config,
         seed=seed,
         problem_idx=problem_idx,
         seed_rep=seed_rep,
-        **start_options,
     )
     if start is None:
         return None
     sw = start.switch
     segment_seed = derive_seed(seed, problem_idx, Stream.SEGMENT, seed_rep)
     scorer = SwitchScorer(
-        sw, modes=["absolute"], seeds=[segment_seed], measure=reward_measure, decades=aocc_decades
+        sw,
+        modes=["absolute"],
+        seeds=[segment_seed],
+        measure=config.reward_measure,
+        decades=config.aocc_decades,
     )
 
     def rng():
         return np.random.default_rng(segment_seed)
 
     source_state = to_canonical(sw.source_algo, sw.source_native)
-    translated_state, action = translate_with_action(
-        translator, source_state, sw.n_handoff, rng(), native_pool(sw.source_native)
+    translated_state, action = translator.hand_off_mean(
+        source_state, sw.n_handoff, rng(), native_pool(sw.source_native)
     )
+    action = action.cpu().numpy()
     natives = {
         "translated": from_canonical(translated_state),
         "prior": scorer.relative_baseline_native(segment_seed),
-        "population": shared_handoff(sw.source_native, sw.n_handoff, sw.target_algo, rng()),
+        "population": shared_handoff(sw.source_native, sw.target_algo, sw.n_handoff, rng()),
         "cold": None,
     }
     results = {}
@@ -323,9 +294,8 @@ def heldout_metrics(rows) -> dict:
 
     * ``log10_prec/*``: mean log10 of ``best_y - optimum`` (clipped at 1e-8;
       lower = better), comparable across problems of very different scale.
-    * ``win_rate/translated_vs_*``: fraction of rows where translated ends
-      strictly better (final best value; an exact tie counts as a loss, kept
-      for continuity with earlier runs); ``tie_rate/final_vs_*`` the ties.
+    * ``win_rate/translated_vs_*``: by the final best value, ties count half (as
+      for AOCC); ``tie_rate/final_vs_*`` the ties.
     * ``reward/relative``: mean AOCC of translated minus prior: the training
       reward under ``--reward-mode relative``, on these problems.
     * ``win_rate/aocc_vs_*``: AOCC-based, ties (within ``AOCC_TIE_TOL``) count
@@ -350,8 +320,10 @@ def heldout_metrics(rows) -> dict:
         prec = np.maximum(best[k] - column("optimum"), 1e-8)
         m[f"log10_prec/{k}"] = float(np.log10(prec).mean())
     for k in others:
-        m[f"win_rate/translated_vs_{k}"] = float((best["translated"] < best[k]).mean())
-        m[f"tie_rate/final_vs_{k}"] = float((best["translated"] == best[k]).mean())
+        final_tie = best["translated"] == best[k]
+        final_wins = np.where(final_tie, 0.5, (best["translated"] < best[k]).astype(float))
+        m[f"win_rate/translated_vs_{k}"] = float(final_wins.mean())
+        m[f"tie_rate/final_vs_{k}"] = float(final_tie.mean())
         wins, tie = _aocc_wins(aocc["translated"], aocc[k])
         m[f"win_rate/aocc_vs_{k}"] = float(wins.mean())
         m[f"tie_rate/aocc_vs_{k}"] = float(tie.mean())
@@ -376,52 +348,69 @@ def heldout_metrics(rows) -> dict:
     return m
 
 
+def play_row(*args, **kwargs) -> dict | None:
+    """The row of ``play_episode``, None without an episode."""
+    episode = play_episode(*args, **kwargs)
+    return None if episode is None else episode.row
+
+
 def evaluate_heldout(
     translator,
     test_ids,
+    config: EpisodeConfig,
     *,
     seed=123,
     max_problems=None,
-    progress=False,
     seed_reps=1,
-    **options,
+    source_only=False,
+    n_workers=1,
 ):
-    """Evaluate ``translator`` on ``test_ids``; ``options`` are those of ``play_episode``.
+    """Evaluate ``translator`` on ``test_ids`` with episodes run as ``config`` says
+    (``play_episode``), over ``n_workers`` processes.
 
-    The problem subset (``heldout_order``), switch points and optimizer seeds are a
+    The problem subset (``heldout_tasks``), switch points and optimizer seeds are a
     pure function of ``seed``, so repeated calls (e.g. successive checkpoints) score
     the same episodes. Each episode runs ``seed_reps`` times with different optimizer
     seeds; all runs are pooled into the metrics (``n_problems`` counts distinct
-    problems, ``n_runs`` problem x seed runs). Runs on a CPU copy of ``translator``.
+    problems, ``n_runs`` problem x seed runs).
 
     Returns ``(metrics, rows)``; ``metrics`` is flat, ``{"<SRC>_to_<TGT>/<metric>": value}``.
     """
-    translator = copy.deepcopy(translator).cpu().eval()
-    suite = IOHSuite()
-    direction = f"{translator.algo_a}_to_{translator.algo_b}"
-    ids = heldout_order(test_ids, seed, max_problems)
-    if progress:
-        from tqdm import tqdm
-
-        ids = tqdm(ids, desc=direction, unit="prob", leave=False)
-    rows = []
-    for idx, pid in enumerate(ids):
-        for rep in range(seed_reps):
-            episode = play_episode(
-                translator, pid, suite, seed=seed, problem_idx=idx, seed_rep=rep, **options
-            )
-            if episode is not None:
-                rows.append(episode.row)
+    tasks = heldout_tasks(test_ids, seed, seed_reps, max_problems=max_problems)
+    rows = run_tasks(
+        play_row, translator, tasks, config, n_workers=n_workers, seed=seed, source_only=source_only
+    )
+    rows = [r for r in rows if r is not None]
     m = heldout_metrics(rows)
     if rows:
         m["n_runs"] = len(rows)
         m["n_problems"] = len({r["problem_id"] for r in rows})
+    direction = f"{translator.algo_a}_to_{translator.algo_b}"
     return {f"{direction}/{k}": v for k, v in m.items()}, rows
 
 
-def heldout_order(test_ids, seed: int, max_problems: int | None = None) -> list[str]:
-    """``test_ids`` shuffled with ``seed`` and capped, so a capped run samples every
-    function. A problem's position seeds its episode."""
+def heldout_tasks(
+    test_ids,
+    seed: int,
+    seed_reps: int = 1,
+    *,
+    max_problems: int | None = None,
+    max_mixtures: int | None = None,
+) -> list[Task]:
+    """The episodes of an evaluation: ``test_ids`` shuffled with ``seed``, each
+    ``seed_reps`` times.
+
+    ``max_mixtures`` keeps every BBOB problem but only that many mixtures, and
+    ``max_problems`` then only the first problems of either kind, a random sample. A
+    problem's position in the full order seeds its episode, so neither limit changes the
+    episodes of the problems that are kept."""
     ids = list(test_ids)
     np.random.default_rng(seed).shuffle(ids)
-    return ids[:max_problems]
+    kept, mixtures = [], 0
+    for idx, pid in enumerate(ids):
+        if is_mixture(pid):
+            mixtures += 1
+            if max_mixtures is not None and mixtures > max_mixtures:
+                continue
+        kept.append((idx, pid))
+    return [Task(idx, pid, rep) for idx, pid in kept[:max_problems] for rep in range(seed_reps)]

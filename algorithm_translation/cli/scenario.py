@@ -1,6 +1,6 @@
 """The train/test split shared by the trainer and the evaluators.
 
-Every run holds out BBOB *functions*: ``--split cv`` is a cross-validation over the 24
+Every run holds out BBOB *functions*: a cross-validation over the 24
 functions (``cv_folds``: stratified by BBOB group), and a run trains on every fold but
 ``--fold``, which it is tested on. Both sides use every instance and dimension, so the
 test problems are functions the model never trained on.
@@ -23,13 +23,6 @@ def add_scenario_args(p: argparse.ArgumentParser, *, for_eval: bool = False) -> 
     ``--dims`` only filters its held-out problems."""
     p.add_argument("-d", "--dims", type=int, nargs="+", default=None if for_eval else [2, 3, 5])
     if not for_eval:
-        p.add_argument(
-            "--split",
-            choices=["cv"],
-            default="cv",
-            help="how the problems are split (the only split): cv = cross-validation over "
-            "the BBOB functions, stratified by BBOB group; --fold's functions are held out",
-        )
         p.add_argument(
             "--fold",
             type=int,
@@ -106,18 +99,12 @@ def problem_sets(args) -> tuple[list[str], list[str]]:
 def split_record(args, train_ids, test_ids) -> dict:
     """What gets stored in a checkpoint under ``"split"``."""
     return {
-        # Kept for the readers of older checkpoints: functions held out, by fold.
-        "scenario": "lopo",
-        "split": "cv",
         "fold": args.fold,
         "n_folds": args.n_folds,
         "split_seed": args.split_seed,
         "dims": list(args.dims),
         "train_ids": list(train_ids),
         "test_ids": list(test_ids),
-        # Training switch-point distribution, so standalone evaluators can
-        # replay held-out episodes from the same distribution.
-        "switch_cdb": args.switch_cdb,
         "mixture_fraction": args.mixture_fraction,
         "mixture_seed": args.mixture_seed,
     }
@@ -151,23 +138,13 @@ def _at_dims(bbob_ids: list[str], dims: list[int]) -> list[str]:
     return build_problem_ids(functions, list(dims), instances)
 
 
-def resolve_test_ids(args, ckpt_split: dict | None) -> list[str]:
+def resolve_test_ids(args, ckpt_split: dict) -> list[str]:
     """Held-out problems for a standalone evaluator: the checkpoint's test IDs
     (filtered to ``--dims`` if given). ``--test-mixture-fraction`` replaces the held-out
     mixtures by those that fraction gives, and ``--test-dims`` takes the held-out
     functions and instances to other dimensions, so models trained with different
     ``--mixture-fraction`` or ``--dims`` are scored on the same problems. Anything in the
     checkpoint's train set is removed."""
-    if not ckpt_split:
-        raise SystemExit(
-            "this checkpoint stores no train/test split (it predates them); retrain it"
-        )
-    # Ids of the removed rubber-ruler augmentation (warped objective values).
-    if any(i.startswith("rr") for i in ckpt_split["train_ids"]):
-        raise SystemExit(
-            "this model was trained with --rubber-ruler, which was removed; retrain it "
-            "without the flag, or evaluate it with commit ab8f3b4"
-        )
     fraction = getattr(args, "test_mixture_fraction", None)
     test_dims = getattr(args, "test_dims", None)
     ids = list(ckpt_split["test_ids"])

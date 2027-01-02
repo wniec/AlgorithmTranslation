@@ -9,7 +9,7 @@
 #
 # Cross-validation (default, as in hpc/sweeps/MADDE_CMAES_ablations.sh): the job array is a
 # CV_FOLDS-fold (default 3) cross-validation over BBOB functions, task s training
-# on fold (s-1) mod CV_FOLDS of `--split cv` (hpc/train.slurm), so --array=1-3
+# on fold (s-1) mod CV_FOLDS of the function cross-validation (hpc/train.slurm), so --array=1-3
 # (the default when no --array is given) holds out every function once. The
 # evaluation reads each model's held-out fold from its checkpoint.
 # SEEDS_PER_FOLD=n trains n seeds on every fold (--array=1-<CV_FOLDS*n>; hpc/cv_array.sh).

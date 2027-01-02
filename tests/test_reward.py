@@ -55,7 +55,7 @@ def test_aocc_resolves_gaps_below_float32():
 
 
 def test_optimizers_record_float64_values():
-    opt, _ = run_one("PSO", target_fe=200)
+    opt, _ = run_one("SPSO", target_fe=200)
     history = np.asarray(opt.y_history)
     assert history.dtype == np.float64
     assert history.min() == opt.best_so_far_y

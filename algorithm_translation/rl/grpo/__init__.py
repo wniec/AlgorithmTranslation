@@ -15,14 +15,13 @@ Split across ``config`` (``GRPOConfig``, ``Group``, the advantage), ``rollout``
 
 from __future__ import annotations
 
-from algorithm_translation.rl.grpo.config import Group, GRPOConfig, GRPOLog, group_advantages
+from algorithm_translation.rl.grpo.config import Group, GRPOConfig, group_advantages
 from algorithm_translation.rl.grpo.loop import train_grpo
 from algorithm_translation.rl.grpo.rollout import GroupCollector
 from algorithm_translation.rl.grpo.update import update
 
 __all__ = [
     "GRPOConfig",
-    "GRPOLog",
     "Group",
     "GroupCollector",
     "group_advantages",

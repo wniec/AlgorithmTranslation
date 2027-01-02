@@ -38,25 +38,26 @@ def test_converged_population_keeps_the_latent_bounded():
     D, N = 4, 10
     A = torch.randn(1, D, D)
     s = CanonicalState(
-        "BOBYQA",
+        "CMAES",
         torch.randn(1, N, D) * 1e-3,
         torch.full((1, N), 100.0) + torch.randn(1, N) * 1e-7,  # ~identical values
         torch.zeros(1, D),
         torch.tensor([99.9]),
         {
-            "grad": torch.randn(1, D),
-            "hessian": A @ A.transpose(-2, -1) + torch.eye(D),
-            "radius": torch.tensor([0.5]),
+            "mean": torch.randn(1, D) * 1e-3,
+            "sigma_cov": (A @ A.transpose(-2, -1) + torch.eye(D)) * 1e-6,
+            "p_c": torch.randn(1, D),
+            "p_s": torch.randn(1, D),
         },
     )
-    ctx = NormContext.from_shared(s.positions, s.values)
+    ctx = NormContext.from_state(s)
     # The unbounded feature was best_y_std; it is now clamped to the shared band.
     best_y_std = (s.best_y - ctx.val_mean) / ctx.val_std
     assert best_y_std.abs().item() > 1e4  # the raw ratio really is pathological
     assert (best_y_std.clamp(-_CLIP, _CLIP)).abs().item() == _CLIP  # ...but clamped
 
     torch.manual_seed(0)
-    translator = Translator("BOBYQA", "PSO", hidden=32, n_layers=1).eval()
+    translator = Translator("CMAES", "SPSO", hidden=32, n_layers=1).eval()
     with torch.no_grad():
         z = translator.encode(s, ctx)
     assert torch.isfinite(z.global_vec).all()

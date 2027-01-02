@@ -1,25 +1,25 @@
 """Per-algorithm decoder head.
 
 Consumes the shared latent ``z`` and the shared population being handed over
-(positions + normalization context) and emits that algorithm's specific fields in raw units:
+(positions + normalization context) and emits that algorithm's specific fields in
+raw units, in one of two ways:
 
-* PER_PARTICLE_PER_DIM (velocity, personal-best positions): a per-cell MLP whose
-  query for particle *i*, dimension *j* is ``concat(dim_token_j, normalized
-  position x_ij)`` — so generated velocities are grounded in the actual swarm
-  and the head stays equivariant over both particles and coordinates.
+* **with a computed prior** (``algorithm_translation/models/prior``: every target with
+  a distribution or a model) the state is computed from the handed-over points and
+  the head only predicts a residual around it: per-coordinate shifts
+  (``pd``: D x n_shift; CMA-ES: mean and both evolution paths), a low-rank matrix
+  factor (``cov_L``: D x rank) and a few global log-scale shifts (``scalar``). A zero
+  action reproduces the computed state exactly.
+* **per particle** (SPSO's velocities and personal bests, ``ppd``: N x D x fields):
+  a per-cell MLP whose query for particle *i*, dimension *j* is
+  ``concat(dim_token_j, normalized position x_ij)``, so the decoded fields are
+  grounded in the actual swarm and the head stays equivariant over both particles
+  and coordinates.
 
-Targets with a computed prior (``algorithm_translation/models/prior``: every target
-with a distribution or a model) are the exception: the state is computed from the
-handed-over points and the head only predicts a residual
-around it — per-coordinate shifts (D x n_shift; CMA-ES: mean and both evolution
-paths), a low-rank matrix factor (D x rank) and a few global log-scale shifts.
-The action is therefore ``(n_shift + rank) * D + n_scalar`` numbers and a zero
-action reproduces the computed state exactly.
-
-The head also exposes an **action interface** for the RL trainer:
-``action_mean`` returns the flat normalized coordinates an RL policy puts a
-Gaussian over, and ``build_state`` rebuilds the raw fields from (possibly
-noised) coordinates. The deterministic translation is ``build_state`` of the mean.
+The head exposes an **action interface** for the RL trainer: ``action_mean``
+returns the flat normalized coordinates an RL policy puts a Gaussian over, and
+``build_state`` rebuilds the raw fields from (possibly noised) coordinates. The
+deterministic translation is ``build_state`` of the mean.
 """
 
 from __future__ import annotations
@@ -50,66 +50,42 @@ class StateDecoder(nn.Module):
         covariance factor alone; mean, paths and scales stay at the prior) apply to
         targets with a full search covariance and are ignored for the others."""
         super().__init__()
+        if cov_residual not in COV_RESIDUALS:
+            raise ValueError(f"cov_residual must be one of {COV_RESIDUALS}, got {cov_residual!r}")
         self.algo = algo
         self.hidden = hidden
         self.cov_rank = cov_rank
+        self.prior = PRIORS.get(algo)
         spec = get_spec(algo)
         self.ppd_fields = [f for f in spec.specific if f.struct is Struct.PER_PARTICLE_PER_DIM]
 
-        self.prior = PRIORS.get(algo)
-        if cov_residual not in COV_RESIDUALS:
-            raise ValueError(f"cov_residual must be one of {COV_RESIDUALS}, got {cov_residual!r}")
         keeps_cov = self.prior is not None and has_covariance(algo)
+        self.cov_residual = cov_residual if keeps_cov else "widen"
         self.cov_only = bool(cov_only) and keeps_cov
         if self.cov_only and cov_rank < 1:
             raise ValueError("cov_only needs cov_rank >= 1: there is nothing else to decode")
-        self._build_kwargs = {"cov_residual": cov_residual} if keeps_cov else {}
-        if self.prior is not None:
-            if self._n_shift > 0:
-                self.pd_head = nn.Linear(hidden, self._n_shift)  # per-coordinate shifts
-            if self._n_scalar > 0:
-                self.scalar_head = nn.Linear(hidden, self._n_scalar)
-            if self._uses_factor:
+
+        if self.prior is None:
+            undecoded = set(spec.specific) - set(self.ppd_fields)
+            if undecoded:
+                names = sorted(f.name for f in undecoded)
+                raise NotImplementedError(f"{algo}: {names} need a computed prior (models/prior)")
+            self.n_shift = self.n_scalar = 0
+            self.uses_factor = False
+            if self.ppd_fields:
+                # input: dim-token (H) + normalized position scalar (1)
+                self.ppd_head = MLP([hidden + 1, hidden, len(self.ppd_fields)])
+        else:
+            self.n_shift = 0 if self.cov_only else self.prior.n_shift
+            self.n_scalar = 0 if self.cov_only else self.prior.n_scalar
+            self.uses_factor = self.prior.uses_factor and cov_rank > 0
+            if self.n_shift:
+                self.pd_head = nn.Linear(hidden, self.n_shift)
+            if self.uses_factor:
                 self.factor_head = nn.Linear(hidden, cov_rank)
-            self._small_init()
-            return
-
-        undecoded = set(spec.specific) - set(self.ppd_fields)
-        if undecoded:
-            names = sorted(f.name for f in undecoded)
-            raise NotImplementedError(f"{algo}: {names} need a computed prior (models/prior)")
-        if self.ppd_fields:
-            # input: dim-token (H) + normalized position scalar (1)
-            self.ppd_head = MLP([hidden + 1, hidden, len(self.ppd_fields)])
+            if self.n_scalar:
+                self.scalar_head = nn.Linear(hidden, self.n_scalar)
         self._small_init()
-
-    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
-        """Load a checkpoint whose prior head had fewer shift columns (CMA-ES
-        before its evolution paths were decoded): the missing columns get zero
-        weights, so the old model still decodes them as zero."""
-        if self.prior is not None and self._n_shift > 0:
-            for name in ("weight", "bias"):
-                key = f"{prefix}pd_head.{name}"
-                old = state_dict.get(key)
-                if old is not None and old.shape[0] < self.prior.n_shift:
-                    pad = old.new_zeros((self.prior.n_shift - old.shape[0], *old.shape[1:]))
-                    state_dict[key] = torch.cat([old, pad])
-        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
-
-    @property
-    def _n_shift(self) -> int:
-        """Shift columns in the action of a target with a prior."""
-        return 0 if self.cov_only else self.prior.n_shift
-
-    @property
-    def _n_scalar(self) -> int:
-        """Global scalars in the action of a target with a prior."""
-        return 0 if self.cov_only else self.prior.n_scalar
-
-    @property
-    def _uses_factor(self) -> bool:
-        """Whether the prior's action carries a covariance factor block."""
-        return self.prior is not None and self.prior.uses_factor and self.cov_rank > 0
 
     def _last_layers(self) -> list[nn.Linear]:
         """The output layer of each head."""
@@ -137,17 +113,15 @@ class StateDecoder(nn.Module):
 
     def layout(self, D: int, N: int) -> list[tuple[str, tuple[int, ...]]]:
         """Ordered (segment-name, per-sample shape) of the flat action vector."""
+        if self.prior is None:
+            return [("ppd", (N, D, len(self.ppd_fields)))] if self.ppd_fields else []
         segs: list[tuple[str, tuple[int, ...]]] = []
-        if self.prior is not None:
-            if self._n_shift > 0:
-                segs.append(("pd", (D, self._n_shift)))
-            if self._uses_factor:
-                segs.append(("cov_L", (D, self.cov_rank)))
-            if self._n_scalar > 0:
-                segs.append(("scalar", (self._n_scalar,)))
-            return segs
-        if self.ppd_fields:
-            segs.append(("ppd", (N, D, len(self.ppd_fields))))
+        if self.n_shift:
+            segs.append(("pd", (D, self.n_shift)))
+        if self.uses_factor:
+            segs.append(("cov_L", (D, self.cov_rank)))
+        if self.n_scalar:
+            segs.append(("scalar", (self.n_scalar,)))
         return segs
 
     def action_dim(self, D: int, N: int) -> int:
@@ -160,29 +134,39 @@ class StateDecoder(nn.Module):
         uses it to give each field kind its own exploration std."""
         return [name for name, _ in self.layout(1, 1)]
 
+    def split(self, coords: Tensor, D: int, N: int) -> dict[str, Tensor]:
+        """Flat action ``coords`` (B, A) cut into its segments, each (B, *shape)."""
+        out, off = {}, 0
+        for name, shape in self.layout(D, N):
+            size = math.prod(shape)
+            out[name] = coords[:, off : off + size].reshape(-1, *shape)
+            off += size
+        return out
+
+    # ------------------------------------------------------------------ #
+    # decoding                                                            #
+    # ------------------------------------------------------------------ #
+
     def action_mean(self, z: Latent, positions: Tensor, ctx: NormContext) -> Tensor:
         """Flat normalized action-mean coordinates, shape (B, action_dim)."""
         tokens = z.dim_tokens  # (B, D, H)
         B, D, _ = tokens.shape
-        parts: list[Tensor] = []
-
-        if self.prior is not None:
-            if self._n_shift > 0:
-                parts.append(self.pd_head(tokens).reshape(B, -1))  # (B, D*n_shift)
-            if self._uses_factor:
-                parts.append(self.factor_head(tokens).reshape(B, -1))  # (B, D*rank)
-            if self._n_scalar > 0:
-                parts.append(self.scalar_head(z.global_vec))  # (B, n_scalar)
-            return torch.cat(parts, dim=-1)
-
-        if self.ppd_fields:
+        if self.prior is None:
+            if not self.ppd_fields:
+                return tokens.new_zeros(B, 0)
             N = positions.shape[1]
             pos_n = ctx.normalize(positions, Struct.PER_PARTICLE_PER_DIM, True)
-            tok = tokens.unsqueeze(1).expand(B, N, D, self.hidden)
-            cell_in = torch.cat([tok, pos_n.unsqueeze(-1)], dim=-1)
-            parts.append(self.ppd_head(cell_in).reshape(B, -1))  # (B, N*D*n_ppd)
-
-
+            cells = torch.cat(
+                [tokens.unsqueeze(1).expand(B, N, D, self.hidden), pos_n.unsqueeze(-1)], dim=-1
+            )
+            return self.ppd_head(cells).reshape(B, -1)  # (B, N*D*n_ppd)
+        parts = []
+        if self.n_shift:
+            parts.append(self.pd_head(tokens).reshape(B, -1))  # (B, D*n_shift)
+        if self.uses_factor:
+            parts.append(self.factor_head(tokens).reshape(B, -1))  # (B, D*rank)
+        if self.n_scalar:
+            parts.append(self.scalar_head(z.global_vec))  # (B, n_scalar)
         return torch.cat(parts, dim=-1)
 
     def build_state(
@@ -191,27 +175,14 @@ class StateDecoder(nn.Module):
         """Rebuild raw specific fields from flat (possibly noised) action coords.
         ``shared`` is the source state the action was decoded for."""
         coords = coords.to(shared.positions.dtype)
-        B = coords.shape[0]
-        D = ctx.center.shape[-1]
-        n = shared.n
-        if self.prior is not None:
-            k = self._n_shift
-            shift = coords[:, : D * k]
-            shift = None if k == 0 else shift if k == 1 else shift.reshape(B, D, k)
-            factor_end = D * k + (D * self.cov_rank if self._uses_factor else 0)
-            factor = (
-                coords[:, D * k : factor_end].reshape(B, D, self.cov_rank)
-                if self._uses_factor
-                else None
-            )
-            scalars = coords[:, factor_end:] if self._n_scalar > 0 else None
-            return self.prior.build(shared, ctx, shift, factor, scalars, **self._build_kwargs)
-        out: dict[str, Tensor] = {}
-        off = 0
-        for _, shape in self.layout(D, n):
-            size = math.prod(shape)
-            chunk = coords[:, off : off + size].reshape(B, *shape)
-            off += size
-            for i, f in enumerate(self.ppd_fields):
-                out[f.name] = ctx.denormalize_field(chunk[..., i], f)
-        return out
+        seg = self.split(coords, ctx.center.shape[-1], shared.n)
+        if self.prior is None:
+            if not self.ppd_fields:
+                return {}
+            return {
+                f.name: ctx.denormalize_field(seg["ppd"][..., i], f)
+                for i, f in enumerate(self.ppd_fields)
+            }
+        kwargs = {"cov_residual": self.cov_residual} if has_covariance(self.algo) else {}
+        blocks = (seg.get(name) for name in ("pd", "cov_L", "scalar"))
+        return self.prior.build(shared, ctx, *blocks, **kwargs)

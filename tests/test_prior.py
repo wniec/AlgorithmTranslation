@@ -11,6 +11,7 @@ from algorithm_translation.models.norm import NormContext
 from algorithm_translation.models.prior import PRIOR_BLEND, cmaes_specific, prior_distribution
 from algorithm_translation.models.translator import Translator
 from algorithm_translation.rl.env import TranslationEnv
+from algorithm_translation.rl.episode import EpisodeConfig
 from algorithm_translation.state.canonical import (
     CanonicalState,
     collate,
@@ -25,7 +26,7 @@ def _swarm(B=2, N=20, D=5, seed=0, with_pbest_y=True):
     g = torch.Generator().manual_seed(seed)
     aux = {"pbest_y": torch.randn(B, N, generator=g)} if with_pbest_y else {}
     return CanonicalState(
-        "PSO",
+        "SPSO",
         torch.randn(B, N, D, generator=g),
         torch.randn(B, N, generator=g),
         torch.randn(B, D, generator=g),
@@ -39,7 +40,7 @@ def _swarm(B=2, N=20, D=5, seed=0, with_pbest_y=True):
 
 
 def _ctx(s):
-    return NormContext.from_shared(s.positions, s.values)
+    return NormContext.from_state(s)
 
 
 def _expected(points, values, mu):
@@ -103,7 +104,7 @@ def test_pbest_y_follows_every_state_operation():
         "p_x": rng.normal(size=(N, D)),
         "p_y": rng.normal(size=N),
     }
-    s = to_canonical("PSO", native)
+    s = to_canonical("SPSO", native)
     assert np.allclose(s.aux["pbest_y"].numpy(), native["p_y"])
     assert collate([s, s]).index(1).aux["pbest_y"].shape == (N,)
     assert s.to("cpu").aux["pbest_y"].shape == (N,)
@@ -128,7 +129,7 @@ def test_zero_action_reproduces_prior_exactly():
 
 def test_untrained_translation_starts_near_prior():
     s = _swarm()
-    pair = Translator("PSO", "CMAES").eval()
+    pair = Translator("SPSO", "CMAES").eval()
     with torch.no_grad():
         out = pair.translate(s, _ctx(s)).specific
     prior = cmaes_specific(s, _ctx(s))
@@ -177,14 +178,11 @@ def test_residuals_act_as_documented():
 
 def _env(**kw):
     return TranslationEnv(
-        "PSO",
+        "SPSO",
         "CMAES",
         build_problem_ids({1, 8}, dims=[5], instances=[1]),
         IOHSuite(),
-        fe_multiplier=200,
-        n_source=12,
-        n_target=12,
-        reward_mode="relative",
+        EpisodeConfig(fe_multiplier=200, n_source=12, n_target=12, reward_mode="relative"),
         **kw,
     )
 
@@ -202,13 +200,10 @@ def test_baseline_into_cmaes_is_computed_not_a_restart():
 def test_baseline_into_pso_is_the_population_alone():
     env = TranslationEnv(
         "CMAES",
-        "PSO",
+        "SPSO",
         build_problem_ids({1, 8}, dims=[5], instances=[1]),
         IOHSuite(),
-        fe_multiplier=200,
-        n_source=12,
-        n_target=12,
-        reward_mode="relative",
+        EpisodeConfig(fe_multiplier=200, n_source=12, n_target=12, reward_mode="relative"),
         seed=3,
     )
     env.reset()
@@ -273,16 +268,3 @@ def test_decoded_paths_reach_cmaes():
     assert np.allclose(opt.get_data()["p_c"], spec["p_c"][0].numpy())
     assert np.allclose(opt.get_data()["p_s"], spec["p_s"][0].numpy())
     assert opt._p_s_warm
-
-
-def test_checkpoint_without_path_columns_still_loads():
-    """A CMA-ES head saved with one shift column (mean only) loads with zero
-    path columns, so it decodes the same mean and zero paths."""
-    torch.manual_seed(0)
-    dec = StateDecoder("CMAES")
-    old = {k: v.clone() for k, v in dec.state_dict().items()}
-    old["pd_head.weight"] = old["pd_head.weight"][:1].normal_()
-    old["pd_head.bias"] = old["pd_head.bias"][:1].normal_()
-    dec.load_state_dict(old)
-    assert torch.equal(dec.pd_head.weight[0], old["pd_head.weight"][0])
-    assert (dec.pd_head.weight[1:] == 0).all() and (dec.pd_head.bias[1:] == 0).all()

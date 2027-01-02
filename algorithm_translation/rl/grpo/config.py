@@ -58,6 +58,12 @@ class GRPOConfig:
     # Processes collecting episodes. The result does not depend on it.
     n_workers: int = 1
 
+    def __post_init__(self):
+        if self.updates < 1 or self.epochs < 1 or self.groups_per_update < 1:
+            raise ValueError("updates, epochs and groups_per_update must be >= 1")
+        if self.group_size < 2:
+            raise ValueError("group_size must be >= 2 (advantages are relative to the group)")
+
 
 def std_ceiling(
     update: int, updates: int, start: float, final: float, decay_start: float = 0.0
@@ -91,11 +97,6 @@ class Group:
     log_probs: Tensor  # (k,) under the policy that sampled them
     rewards: Tensor  # (k,)
     parts: dict[str, list[float]] = field(default_factory=dict)  # rewards per mode
-
-
-@dataclass
-class GRPOLog:
-    history: list[dict] = field(default_factory=list)
 
 
 def group_advantages(rewards) -> Tensor:

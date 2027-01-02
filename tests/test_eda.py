@@ -1,6 +1,6 @@
 """EDA optimizers (smoothed UMDA_c, AMaLGaM) and their translation.
 
-Mirrors ``test_bobyqa.py``: the optimizers solve easy problems, their native
+The optimizers solve easy problems, their native
 state round-trips through the canonical adapter and warm-starts the next run,
 the computed prior equals the estimate each EDA makes on its own from a
 population-only hand-off, and the translator maps into and out of them.
@@ -16,6 +16,7 @@ from algorithm_translation.optimizers.EDA.amalgam import estimate_amalgam
 from algorithm_translation.optimizers.EDA.umda import estimate_umda
 from algorithm_translation.optimizers.portfolio import PORTFOLIO
 from algorithm_translation.rl.env import TranslationEnv
+from algorithm_translation.rl.episode import EpisodeConfig
 from algorithm_translation.state import collate, from_canonical, to_canonical
 from algorithm_translation.state.canonical import (
     CanonicalState,
@@ -126,7 +127,7 @@ def test_prior_equals_the_edas_own_estimate(n):
             )
         ]
     )
-    ctx = NormContext.from_shared(batch.positions, batch.values)
+    ctx = NormContext.from_state(batch)
 
     mean, std = estimate_umda(x, y)
     got = computed_specific("UMDA", batch, ctx)
@@ -142,9 +143,9 @@ def test_prior_equals_the_edas_own_estimate(n):
 
 
 def test_prior_native_warm_starts_amalgam():
-    _, pso = _make("PSO", target_fe=300, n_individuals=20)
+    _, pso = _make("SPSO", target_fe=300, n_individuals=20)
     pso.optimize()
-    native = prior_native("PSO", augment_native(pso, 5), "AMALGAM")
+    native = prior_native("SPSO", augment_native(pso, 5), "AMALGAM")
     assert {"mean", "cov", "ams_shift", "c_mult"} <= set(native)
     _, opt = _make("AMALGAM")
     opt.n_function_evaluations = pso.n_function_evaluations
@@ -161,7 +162,7 @@ def _source_state(algo, B=2, N=12, D=4):
     bx, by = torch.randn(B, D, generator=g), torch.randn(B, generator=g)
     A = torch.randn(B, D, D, generator=g)
     specific = {
-        "PSO": {"velocity": torch.randn(B, N, D, generator=g), "pbest_x": pos.clone()},
+        "SPSO": {"velocity": torch.randn(B, N, D, generator=g), "pbest_x": pos.clone()},
         "UMDA": {
             "mean": torch.randn(B, D, generator=g),
             "std": torch.rand(B, D, generator=g) + 0.1,
@@ -177,12 +178,12 @@ def _source_state(algo, B=2, N=12, D=4):
 
 
 @pytest.mark.parametrize(
-    "source,target", [("PSO", "UMDA"), ("UMDA", "AMALGAM"), ("AMALGAM", "PSO")]
+    "source,target", [("SPSO", "UMDA"), ("UMDA", "AMALGAM"), ("AMALGAM", "SPSO")]
 )
 def test_translation_produces_valid_state(source, target):
     pair = Translator(source, target).eval()
     s = _source_state(source)
-    ctx = NormContext.from_shared(s.positions, s.values)
+    ctx = NormContext.from_state(s)
     with torch.no_grad():
         out = pair.translate(s, ctx)
     if target == "UMDA":
@@ -196,9 +197,9 @@ def test_translation_produces_valid_state(source, target):
 
 @pytest.mark.parametrize("target", EDAS)
 def test_zero_action_reproduces_prior(target):
-    pair = Translator("PSO", target).eval()
-    s = _source_state("PSO")
-    ctx = NormContext.from_shared(s.positions, s.values)
+    pair = Translator("SPSO", target).eval()
+    s = _source_state("SPSO")
+    ctx = NormContext.from_state(s)
     dec = pair.decoder
     zero = torch.zeros(s.positions.shape[0], dec.action_dim(s.d, s.n))
     built = dec.build_state(zero, ctx, s)
@@ -209,9 +210,9 @@ def test_zero_action_reproduces_prior(target):
 
 def test_umda_log_std_residual_can_narrow_one_coordinate():
     """Unlike an additive F F^T term, UMDA's per-coordinate residual is signed."""
-    pair = Translator("PSO", "UMDA").eval()
-    s = _source_state("PSO")
-    ctx = NormContext.from_shared(s.positions, s.values)
+    pair = Translator("SPSO", "UMDA").eval()
+    s = _source_state("SPSO")
+    ctx = NormContext.from_state(s)
     dec = pair.decoder
     B, D = s.positions.shape[0], s.d
     coords = torch.zeros(B, dec.action_dim(D, s.n))
@@ -222,15 +223,13 @@ def test_umda_log_std_residual_can_narrow_one_coordinate():
     assert torch.allclose(built["std"][:, 1:], prior["std"][:, 1:])
 
 
-@pytest.mark.parametrize("pair", [("PSO", "AMALGAM"), ("UMDA", "CMAES")])
+@pytest.mark.parametrize("pair", [("SPSO", "AMALGAM"), ("UMDA", "CMAES")])
 def test_env_episode_with_an_eda(pair):
     env = TranslationEnv(
         *pair,
         build_problem_ids({1, 2}, dims=[2], instances=[1]),
         IOHSuite(),
-        fe_multiplier=200,
-        n_source=12,
-        n_target=12,
+        EpisodeConfig(fe_multiplier=200, n_source=12, n_target=12),
         seed=0,
     )
     native = env.reset()["native"]

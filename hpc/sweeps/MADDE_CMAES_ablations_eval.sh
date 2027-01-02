@@ -127,7 +127,7 @@ lines = [
     "(positive = learning helps), over held-out problems; `fold_sd` is the spread "
     "between the cross-validation folds. Marks (5 % level, Holm-corrected, tests over "
     "BBOB functions): `*` gain over the prior significant; `▲`/`▼` significantly "
-    "better/worse than the centre cell (paired Wilcoxon; BBOB rows only).\n",
+    "better/worse than the centre cell (paired Wilcoxon; only BBOB rows are tested).\n",
 ]
 for d in dirs:
     if not (d / "summary.csv").exists():
@@ -136,9 +136,8 @@ for d in dirs:
     s = pd.read_csv(d / "summary.csv")
     vr = d / "versus_reference.csv"
     if vr.exists():
-        s = s.merge(pd.read_csv(vr)[["variant", "diff_vs_ref", "p_vs_ref_holm"]],
-                    on="variant", how="left")
-        s.loc[s["set"] != "BBOB", ["diff_vs_ref", "p_vs_ref_holm"]] = float("nan")
+        s = s.merge(pd.read_csv(vr)[["variant", "set", "diff_vs_ref", "p_vs_ref_holm"]],
+                    on=["variant", "set"], how="left")
     else:
         s = s.assign(diff_vs_ref=float("nan"), p_vs_ref_holm=float("nan"))
 
