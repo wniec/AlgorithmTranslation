@@ -107,7 +107,7 @@ algorithm_translation/
 ├── analysis/        # figures and tables: `analyze`, behaviour analysis, run comparison
 └── cli/             # console-script entry points + shared CLI/env plumbing
     ├── common.py    #   training CLI args, env/logger construction, autosave
-    ├── scenario.py  #   lopo/loio train/test split flags + checkpoint split
+    ├── scenario.py  #   train/test split flags (CV over functions) + checkpoint split
     ├── train.py     #   `uv run train <ALG_A> <ALG_B>`
     ├── evaluate.py  #   `uv run eval`: translated vs prior vs population vs cold hand-off
     ├── analyze.py   #   `uv run analyze`: figures and tables

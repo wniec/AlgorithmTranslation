@@ -25,9 +25,8 @@ same way:
   covariance (CMA-ES, AMaLGaM), signed ``F diag(+1, -1, ...) F^T`` for BOBYQA's
   Hessian, which may be indefinite; omitted when the rank is 0 or the prior has no
   matrix (``uses_factor=False``);
-  With ``cov_residual="reshape"`` a covariance is stretched and narrowed instead, and
-  with ``"spectral"`` the block is (D, 2): log-variance changes along the prior's
-  principal axes and along the coordinates (``prior/residual.py``);
+  With ``cov_residual="reshape"`` a covariance is stretched and narrowed instead
+  (``prior/residual.py``);
 * ``scalars`` (``n_scalar``,): global log-scale shifts; omitted when there are none
   (MadDE).
 
@@ -55,18 +54,13 @@ from algorithm_translation.models.prior.bobyqa import (
 )
 from algorithm_translation.models.prior.cmaes import (
     PRIOR_BLEND,
-    cmaes_frame,
     cmaes_from_action,
     cmaes_specific,
     prior_distribution,
 )
-from algorithm_translation.models.prior.eda import (
-    amalgam_frame,
-    amalgam_from_action,
-    umda_from_action,
-)
+from algorithm_translation.models.prior.eda import amalgam_from_action, umda_from_action
 from algorithm_translation.models.prior.madde import madde_from_action
-from algorithm_translation.models.prior.residual import COV_RESIDUALS, EigenFrame
+from algorithm_translation.models.prior.residual import COV_RESIDUALS
 from algorithm_translation.models.prior.source import source_distribution, source_marginals
 from algorithm_translation.state.canonical import (
     CanonicalState,
@@ -106,15 +100,13 @@ class Prior:
     n_shift: int = 1
     uses_factor: bool = True
     fit_target_population: bool = False
-    # Principal axes of the prior's covariance, for targets with a full one.
-    frame: Callable[[CanonicalState], EigenFrame] | None = None
 
 
 PRIORS: dict[str, Prior] = {
-    "CMAES": Prior(n_scalar=2, build=cmaes_from_action, n_shift=3, frame=cmaes_frame),
+    "CMAES": Prior(n_scalar=2, build=cmaes_from_action, n_shift=3),
     "BOBYQA": Prior(n_scalar=2, build=bobyqa_from_action, fit_target_population=True),
     "UMDA": Prior(n_scalar=1, build=umda_from_action, n_shift=2, uses_factor=False),
-    "AMALGAM": Prior(n_scalar=2, build=amalgam_from_action, n_shift=2, frame=amalgam_frame),
+    "AMALGAM": Prior(n_scalar=2, build=amalgam_from_action, n_shift=2),
     "MADDE": Prior(n_scalar=0, build=madde_from_action, n_shift=2, uses_factor=False),
     # L-BFGS shares BOBYQA's model prior, but its action is only the two global
     # log-scales (curvature, step cap): it soon replaces a translated gradient

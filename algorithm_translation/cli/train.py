@@ -53,12 +53,6 @@ def parse_args(argv: list[str] | None = None):
     p.add_argument("--hidden", type=int, default=64)
     p.add_argument("--n-layers", type=int, default=2)
     add_covariance_args(p)
-    p.add_argument(
-        "--use-history",
-        action="store_true",
-        help="also encode the best points the source evaluated before the switch "
-        "(10*D of its evaluation history), not only its current state",
-    )
     p.add_argument("--log-std-init", type=float, default=0.0)
     p.add_argument(
         "--std-lr-mult",
@@ -182,7 +176,6 @@ def main(argv: list[str] | None = None):
         cov_rank=args.cov_rank,
         cov_residual=args.cov_residual,
         cov_only=args.cov_only,
-        use_history=args.use_history,
         log_std_init=args.log_std_init,
     )
     cfg = GRPOConfig(

@@ -27,12 +27,7 @@ import torch
 from torch import Tensor
 
 from algorithm_translation.models.norm import NormContext
-from algorithm_translation.models.prior.residual import (
-    EigenFrame,
-    apply_factor,
-    apply_spectral,
-    factor_step,
-)
+from algorithm_translation.models.prior.residual import apply_factor
 from algorithm_translation.models.prior.source import source_distribution
 from algorithm_translation.state.canonical import CanonicalState
 
@@ -48,6 +43,7 @@ _MAX_LOG_SIGMA = 6.0
 # Size of a unit action coordinate. Exploration noise lands directly on these,
 # so they keep a std-1 action within a plausible range of the prior.
 _MEAN_STEP = 0.5
+_FACTOR_STEP = 0.3
 _LOG_SIGMA_STEP = 0.5
 # Evolution paths: a unit action coordinate is half the per-coordinate std of
 # each path's stationary distribution (p_s ~ N(0, I), p_c ~ N(0, C)).
@@ -82,22 +78,6 @@ def prior_distribution(state: CanonicalState) -> tuple[Tensor, Tensor]:
     return mean, cov
 
 
-def _base_distribution(state: CanonicalState) -> tuple[Tensor, Tensor, float]:
-    """Mean, covariance and isotropic blend the prior starts from: the source's own
-    distribution when it has one, else the estimate from the points."""
-    src = source_distribution(state, "CMAES")
-    if src is None:
-        return *prior_distribution(state), PRIOR_BLEND
-    src_mean, cov = src
-    mean = src_mean if src_mean is not None else prior_distribution(state)[0]
-    return mean.to(state.positions.dtype), cov.to(state.positions.dtype), SOURCE_BLEND
-
-
-def cmaes_frame(state: CanonicalState) -> EigenFrame:
-    """Principal axes of the prior's covariance (the blend does not change them)."""
-    return EigenFrame.of(_base_distribution(state)[1])
-
-
 def cmaes_specific(
     state: CanonicalState,
     ctx: NormContext,
@@ -116,8 +96,7 @@ def cmaes_specific(
 
     * ``mean_shift`` (B, D): added to the mean, in units of ``tau``;
     * ``factor`` (B, D, R): adds ``tau**2 * factor factor^T`` to the covariance,
-      or stretches and narrows it with ``cov_residual="reshape"``; with
-      ``"spectral"`` it is that residual's (B, D, 2) action (``prior/residual.py``);
+      or stretches and narrows it with ``cov_residual="reshape"`` (``prior/residual.py``);
     * ``log_sigma`` (B,): multiplies the covariance by ``exp(2 * log_sigma)``;
     * ``blend_logit`` (B,): shifts the isotropic blend (``PRIOR_BLEND``, or
       ``SOURCE_BLEND`` for a source covariance) in logit space;
@@ -130,7 +109,15 @@ def cmaes_specific(
 
     Leaving them all out gives the prior itself, whose paths are zero.
     """
-    mean, cov, base_blend = _base_distribution(state)
+    src = source_distribution(state, "CMAES")
+    if src is None:
+        mean, cov = prior_distribution(state)
+        base_blend = PRIOR_BLEND
+    else:
+        src_mean, cov = src
+        mean = src_mean if src_mean is not None else prior_distribution(state)[0]
+        mean, cov = mean.to(state.positions.dtype), cov.to(state.positions.dtype)
+        base_blend = SOURCE_BLEND
     B, D = mean.shape
     tau2 = torch.diagonal(cov, dim1=-2, dim2=-1).mean(dim=-1)  # (B,)
     eye = torch.eye(D, device=cov.device, dtype=cov.dtype)
@@ -142,9 +129,7 @@ def cmaes_specific(
     blend = blend.reshape(-1, 1, 1)
     sigma_cov = (1.0 - blend) * cov + blend * tau2.reshape(B, 1, 1) * eye
 
-    if factor is not None and cov_residual == "spectral":
-        sigma_cov = apply_spectral(sigma_cov, factor, EigenFrame.of(cov))
-    elif factor is not None:
+    if factor is not None:
         sigma_cov = apply_factor(sigma_cov, factor, tau2, cov_residual)
     if log_sigma is not None:
         scale2 = torch.exp(2.0 * log_sigma.clamp(-_MAX_LOG_SIGMA, _MAX_LOG_SIGMA))
@@ -187,7 +172,7 @@ def cmaes_from_action(
         state,
         ctx,
         mean_shift=None if shift is None else _MEAN_STEP * shift,
-        factor=None if factor is None else factor_step(cov_residual) * factor,
+        factor=None if factor is None else _FACTOR_STEP * factor,
         log_sigma=None if scalars is None else _LOG_SIGMA_STEP * scalars[:, 0],
         blend_logit=None if scalars is None else scalars[:, 1],
         p_c=None if paths is None else _PATH_STEP * paths[..., 0],

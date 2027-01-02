@@ -78,15 +78,15 @@ def add_env_args(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument(
         "--reward-mode",
-        default="noswitch",
+        default="relative",
         help="every mode is score(translated) - score(baseline), each run's "
         "segment scored by AOCC (or --endpoint-reward). "
-        "'noswitch' (default) baseline = the source optimizer continuing "
-        "(signed switch-worthiness: + if the switch beats staying, - if worse); "
-        "'absolute' baseline = 0 (the translated run's own score); "
-        "'relative' baseline = the "
+        "'relative' (default) baseline = the "
         "hand-off available without a network (translation quality): the "
         "computed warm start for a target that has one, the population only otherwise; "
+        "'noswitch' baseline = the source optimizer continuing "
+        "(signed switch-worthiness: + if the switch beats staying, - if worse); "
+        "'absolute' baseline = 0 (the translated run's own score); "
         "'coldtarget' baseline = "
         "the target (second) optimizer run cold from the start (beat running "
         "the second algorithm alone). Pass a comma-separated list "
@@ -135,10 +135,8 @@ def add_covariance_args(p: argparse.ArgumentParser) -> None:
         "--cov-residual",
         choices=COV_RESIDUALS,
         default="widen",
-        help="how the action changes a search covariance: 'widen' only adds variance; "
-        "'reshape' can also narrow directions (needs --cov-rank >= 2 for that); 'spectral' "
-        "changes the variance along the prior's principal axes and along the coordinates "
-        "(2 numbers per dimension; the value of --cov-rank is not used)",
+        help="how the factor changes a search covariance: 'widen' only adds variance; "
+        "'reshape' can also narrow directions (needs --cov-rank >= 2 for that)",
     )
     p.add_argument(
         "--cov-only",
@@ -257,10 +255,8 @@ def build_split(args) -> tuple[list[str], list[str]]:
         return f"{len(ids)} ({sum(is_mixture(i) for i in ids)} mixtures)"
 
     print(
-        f"scenario={args.scenario}"
-        + (f" ({args.split})" if args.scenario == "lopo" else "")
-        + (f" fold {args.fold}/{args.n_folds}" if args.split == "cv" else "")
-        + f" | problems: {count(train_ids)} train / {count(test_ids)} held-out"
+        f"functions held out: fold {args.fold} of {args.n_folds}"
+        f" | problems: {count(train_ids)} train / {count(test_ids)} held-out"
     )
     return train_ids, test_ids
 

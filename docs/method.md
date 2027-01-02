@@ -83,8 +83,7 @@ For CMA-ES and BOBYQA (L-BFGS: only the two log-scales), the decoder head only p
 per-coordinate shift (mean / gradient), a low-rank factor added to the
 matrix (`--cov-rank`; PSD `F Fᵀ` for the covariance, signed `F·diag(+1, −1, …)·Fᵀ`
 for the Hessian, which may be indefinite, so it needs rank ≥ 2 to remove
-curvature; `--cov-residual reshape` lets a covariance be narrowed too,
-`--cov-residual spectral` replaces the factor, see [below](#spectral-covariance-correction), and
+curvature; `--cov-residual reshape` lets a covariance be narrowed too, and
 `--cov-only` leaves everything but the covariance at the prior) and two global log-scale shifts (step size and blend /
 curvature scale and radius), i.e. `(1 + rank)·D + 2` numbers. For CMA-ES it
 also sets the two evolution paths, one more value per coordinate each: `p_s` in
@@ -92,17 +91,14 @@ CMA-ES's whitened units and `p_c` in units of `C`'s per-coordinate std (both
 paths' stationary scales), so its action has `(3 + rank)·D + 2` numbers. A zero
 action reproduces the computed state, whose paths are zero.
 
-### Spectral covariance correction
+### Covariance corrections
 
-![Low-rank and spectral corrections of the same computed covariance](images/corrections.png)
+![Low-rank corrections of the same computed covariance](images/corrections.png)
 
-`--cov-residual spectral` (CMA-ES, AMaLGaM) decomposes the prior's covariance
-`C = U Λ Uᵀ` and decodes `C^½ exp(S) C^½` with `S = U diag(a) Uᵀ + diag(m)`: `a`
-stretches or narrows each principal axis and `m` each coordinate, which also rotates
-the axes. That is `2·D` numbers whatever `--cov-rank` is. Unlike `F Fᵀ`, which is the
-same for `F` and `−F` and so gives the mean of `F` no expected gradient at
-`F = 0`, close to where training starts, `S` is linear in the action. Axes with equal
-variance (the empty directions of an estimate from few points) share one value of `a`.
+The default `widen` adds `τ² F Fᵀ` to the computed covariance, so it can only add
+variance. `--cov-residual reshape` decodes `C^½ exp(S) C^½` with
+`S = F diag(+1, −1, …) Fᵀ`: its positive columns stretch and its negative columns
+narrow, in units of the prior's own spread (rank ≥ 2 to narrow).
 
 ## Network
 
@@ -118,10 +114,5 @@ PSD by construction.
 
 ### What the encoder sees
 
-By default the encoder sees only the source's state at the switch: its current
-population, its own memory (archive, personal bests, covariance, ...) and the
-best point so far. With `--use-history` it also reads the best
-`10·D` points the source evaluated before the switch, as one more point set
-(coordinates and values, pooled like the archive). They are input only: the
-target still receives the current population. The option is stored in the
-checkpoint, so `uv run eval` picks it up.
+The encoder sees the source's state at the switch: its current population, its own
+memory (archive, personal bests, covariance, ...) and the best point so far.

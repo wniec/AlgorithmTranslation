@@ -95,7 +95,7 @@ as `population`.
 
 The size of the network's action is logged as `action/*` (per episode in the CSV, and at
 every autosave in W&B): `action/rms` over all its numbers, `action/factor_rms` over the
-covariance factor F alone (0 at `--cov-rank 0`; with `spectral`, over `a` and `m`), and `action/cov_change`, the relative change
+covariance factor F alone (0 at `--cov-rank 0`), and `action/cov_change`, the relative change
 of the whole covariance, `||Sigma - Sigma_0|| / ||Sigma_0||`, by F, scale and blend together.
 Use the last one to compare ranks.
 

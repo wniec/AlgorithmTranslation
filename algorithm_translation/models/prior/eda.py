@@ -33,12 +33,7 @@ from torch import Tensor
 
 from algorithm_translation.models.norm import NormContext
 from algorithm_translation.models.prior.cmaes import _search_points
-from algorithm_translation.models.prior.residual import (
-    EigenFrame,
-    apply_factor,
-    apply_spectral,
-    factor_step,
-)
+from algorithm_translation.models.prior.residual import apply_factor
 from algorithm_translation.models.prior.source import source_distribution, source_marginals
 from algorithm_translation.optimizers.EDA import amalgam as _am
 from algorithm_translation.optimizers.EDA import umda as _um
@@ -47,6 +42,7 @@ from algorithm_translation.state.canonical import CanonicalState
 # Size of a unit action coordinate (see the CMA-ES prior).
 _MEAN_STEP = 0.5
 _SHIFT_STEP = 0.5
+_FACTOR_STEP = 0.3
 _LOG_STEP = 0.5
 _MAX_LOG = 6.0
 
@@ -93,11 +89,6 @@ def amalgam_estimate(state: CanonicalState) -> tuple[Tensor, Tensor]:
         eye = torch.eye(cov.shape[-1], device=cov.device, dtype=dtype)
         return mean.to(dtype), cov.to(dtype) + _am.MIN_VAR * eye
     return _point_estimate(state)
-
-
-def amalgam_frame(state: CanonicalState) -> EigenFrame:
-    """Principal axes of the prior's covariance."""
-    return EigenFrame.of(amalgam_estimate(state)[1])
 
 
 def _point_estimate(state: CanonicalState) -> tuple[Tensor, Tensor]:
@@ -162,11 +153,7 @@ def amalgam_from_action(
     if d_ams is not None:
         ams = _SHIFT_STEP * tau.unsqueeze(-1) * d_ams
     if factor is not None:
-        factor = factor_step(cov_residual) * factor
-        if cov_residual == "spectral":
-            cov = apply_spectral(cov, factor, EigenFrame.of(cov))
-        else:
-            cov = apply_factor(cov, factor, tau.pow(2), cov_residual)
+        cov = apply_factor(cov, _FACTOR_STEP * factor, tau.pow(2), cov_residual)
     c_mult = torch.ones_like(tau)
     if scalars is not None:
         scale2 = torch.exp((2.0 * _LOG_STEP * scalars[:, 0]).clamp(-_MAX_LOG, _MAX_LOG))
@@ -177,7 +164,6 @@ def amalgam_from_action(
 
 __all__ = [
     "amalgam_estimate",
-    "amalgam_frame",
     "amalgam_from_action",
     "umda_estimate",
     "umda_from_action",

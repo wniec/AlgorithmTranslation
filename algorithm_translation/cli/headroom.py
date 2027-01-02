@@ -41,7 +41,7 @@ from algorithm_translation.rl.env import TranslationEnv
 from algorithm_translation.rl.policy import TranslationPolicy
 from algorithm_translation.rl.scoring import SwitchScorer
 from algorithm_translation.suite import IOHSuite
-from algorithm_translation.suite.bbob_splits import scenario_split
+from algorithm_translation.suite.bbob_splits import cv_split
 from algorithm_translation.train_loop import load_policy
 
 
@@ -133,7 +133,7 @@ def parse_args(argv=None):
     p.add_argument("algo_b", choices=ALGO_CHOICES)
     p.add_argument("--model", default=None, help="checkpoint (default: the prior)")
     p.add_argument("--dims", type=int, nargs="+", default=[10])
-    p.add_argument("--split", choices=["easy", "hard", "random"], default="easy")
+    p.add_argument("--fold", type=int, default=0, help="held-out fold of the 3-fold CV")
     p.add_argument("--test", action="store_true", help="probe held-out problems instead")
     p.add_argument("--fe-multiplier", type=int, default=1000)
     p.add_argument("--switch-cdb", type=float, default=1.0)
@@ -154,7 +154,7 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
-    train, test = scenario_split("lopo", args.dims, split=args.split)
+    train, test = cv_split(args.dims, fold=args.fold)
     ids = list(test if args.test else train)
     rng = np.random.default_rng(args.seed)
     rng.shuffle(ids)

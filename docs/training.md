@@ -107,15 +107,13 @@ differ in the last digits, which optimizer runs amplify.)
 
 ## Train/test split
 
-**Train/test scenario** (`--scenario`): every run is either
-`lopo` (**leave-some-problems-out**, default: held-out BBOB *functions*, chosen
-by `--split easy|hard|random|cv`, where `cv` holds out fold `--fold` of `--n-folds`
-(default 3, stratified by BBOB group, seeded by `--split-seed`); instances are ignored, both sides use all 15
-unless `--instances` restricts them) or `loio` (**leave-some-instances-out**: the
-same functions, `--functions` default all 24, trained on `--instances`, default
-1-5 and 71-75, and tested on the held-out `--test-instances`, default 76-80). Envs only ever see the train problems; the split
-is stored in every checkpoint (`ckpt["split"]`), and `uv run eval` defaults to that
-held-out set and always drops training problems.
+**Train/test split** (`--split cv`, the only one): the BBOB *functions* are held out.
+They are dealt into `--n-folds` folds (default 3, stratified by BBOB group, seeded by
+`--split-seed`); a run trains on every fold but `--fold` and is tested on that one, so
+across the folds every function is held out once. Both sides use every instance and
+all of `--dims`. Envs only ever see the train problems; the split is stored in every
+checkpoint (`ckpt["split"]`), and `uv run eval` uses that held-out set and always drops
+training problems.
 
 ## Mixtures of BBOB functions
 
@@ -124,8 +122,7 @@ held-out set and always drops training problems.
 problems, **in training and in the test set alike**; `0.5` adds one per BBOB problem.
 Each mixes 2-4 functions with random weights, sub-function instances and a shared
 optimum in [-4, 4]^D. Training problems mix only training functions and test problems
-only test functions, so nothing leaks between the two (with `loio` the functions are the
-same on both sides, but no mixture is shared). Ids such as
+only test functions, so nothing leaks between the two. Ids such as
 `mabbob_f04-10-13_s00017_d10` rebuild the problem exactly (`--mixture-seed` picks the
 set). The test set grows with `f`: `0.9` makes it ten times larger. A mixture evaluates
 all 24 BBOB functions per call, about 35 µs per evaluation at D=10 against about 2.5 µs

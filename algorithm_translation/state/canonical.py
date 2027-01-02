@@ -36,8 +36,7 @@ class CanonicalState:
     best_y: Tensor  # (...,)
     specific: dict[str, Tensor]
     # Side data that is neither translated nor serialized back to the optimizer
-    # (a swarm's ``pbest_y``, which ranks its personal bests; the source's
-    # evaluation history, ``HISTORY_X`` / ``HISTORY_Y``).
+    # (a swarm's ``pbest_y``, which ranks its personal bests).
     aux: dict[str, Tensor] = field(default_factory=dict)
 
     @property
@@ -74,37 +73,6 @@ class CanonicalState:
             specific={k: v[i] for k, v in self.specific.items()},
             aux={k: v[i] for k, v in self.aux.items()},
         )
-
-
-# The source's evaluation history (``augment_native``): the best
-# ``history_size(D)`` points it evaluated before the switch, as side data the
-# encoder can read (``--use-history``). Not per-individual and never handed on.
-HISTORY_X, HISTORY_Y = "history_x", "history_y"
-HISTORY_KEYS = (HISTORY_X, HISTORY_Y)
-_HISTORY_PER_DIM = 10
-
-
-def history_size(d: int) -> int:
-    """Points kept from the evaluation history: fixed per dimension, so states
-    of the same (D, N) still stack into one batch."""
-    return _HISTORY_PER_DIM * d
-
-
-def best_history(x_history, y_history, d: int) -> tuple[np.ndarray, np.ndarray] | None:
-    """The best ``history_size(d)`` evaluated points (positions (K, D), values
-    (K,)), best first, cycled to exactly K when fewer were evaluated. None
-    without a finite evaluation."""
-    if not len(y_history):
-        return None
-    x = np.asarray(x_history, dtype=float).reshape(-1, d)
-    y = np.asarray(y_history, dtype=float).reshape(-1)
-    finite = np.flatnonzero(np.isfinite(y))
-    if not len(finite):
-        return None
-    k = history_size(d)
-    order = finite[np.argsort(y[finite], kind="stable")][:k]
-    order = order[np.arange(k) % len(order)]
-    return x[order], y[order]
 
 
 # The source's best evaluated points for the hand-off (``augment_native`` with
@@ -183,9 +151,6 @@ def augment_native(opt, dim: int, pool_size: int | None = None) -> dict:
         if v is not None
     }
     native["sigma"] = getattr(opt, "sigma", None)
-    hist = best_history(opt.x_history, opt.y_history, dim)
-    if hist is not None:
-        native[HISTORY_X], native[HISTORY_Y] = hist
     x = native.get("x")
     if pool_size is not None and (x is None or pool_size > len(x)):
         pool = best_evaluated(opt.x_history, opt.y_history, dim, pool_size)
@@ -258,9 +223,6 @@ def to_canonical(algo: str, native: dict, device="cpu") -> CanonicalState:
         pbest_y = _as_tensor(native["p_y"], device).reshape(-1)
         if pbest_y.shape[0] == specific["pbest_x"].shape[0]:
             aux["pbest_y"] = pbest_y
-    if native.get(HISTORY_X) is not None and native.get(HISTORY_Y) is not None:
-        aux[HISTORY_X] = _as_tensor(native[HISTORY_X], device).reshape(-1, D)
-        aux[HISTORY_Y] = _as_tensor(native[HISTORY_Y], device).reshape(-1)
 
     return CanonicalState(algo, positions, values, best_x, best_y, specific, aux)
 
@@ -364,7 +326,7 @@ def resample_population(
         )
         positions[n_target - n_synth :] = positions[n_target - n_synth :] + 0.1 * std * noise
 
-    aux = {name: (val if name in HISTORY_KEYS else val[idx]) for name, val in state.aux.items()}
+    aux = {name: val[idx] for name, val in state.aux.items()}
     return CanonicalState(state.algo, positions, values, state.best_x, state.best_y, specific, aux)
 
 

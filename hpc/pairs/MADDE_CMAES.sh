@@ -12,7 +12,7 @@ PAIR_ARGS=(
   # signal. It starts empty and fills only as trials replace parents, and MadDE
   # starts with 2*D^2 points (800 at D=20: ~25 generations in the whole budget),
   # so the core's --switch-cdb 14 puts most switches before it holds anything.
-  --switch-cdb 4
+  --switch-cdb 8
 )
 
 source "$(dirname "$0")/../pair_runner.sh"

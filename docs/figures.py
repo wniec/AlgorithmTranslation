@@ -16,7 +16,7 @@ import numpy as np
 import torch
 from matplotlib.patches import Ellipse, FancyArrowPatch, FancyBboxPatch
 
-from algorithm_translation.models.prior.residual import EigenFrame, apply_factor, apply_spectral
+from algorithm_translation.models.prior.residual import apply_factor
 
 OUT = Path(__file__).parent / "images"
 BLUE, ORANGE, GREEN = "#1f5fa8", "#c5500f", "#1d7f5a"
@@ -57,24 +57,29 @@ def landscape(ax, limit=2.0):
 def corrections():
     c = np.array([[0.36, 0.30], [0.30, 0.52]])
     cov = torch.tensor(c)[None]
-    frame = EigenFrame.of(cov)
     scale2 = torch.tensor([np.trace(c) / 2])
+    long_axis = np.linalg.eigh(c)[1][:, -1]
 
-    def widen(f):
-        factor = torch.tensor(f, dtype=cov.dtype).reshape(1, 2, 1)
-        return apply_factor(cov, factor, scale2)[0].numpy()
+    def correct(columns, kind):
+        factor = torch.tensor(np.array(columns, dtype=float).T).reshape(1, 2, -1)
+        return apply_factor(cov, factor, scale2, kind)[0].numpy()
 
-    def spectral(a, m):
-        return apply_spectral(cov, torch.tensor([a, m], dtype=cov.dtype).T[None], frame)[0].numpy()
-
-    zero = [0.0, 0.0]  # axes are in ascending order of variance
+    # reshape: the first column stretches, the second (negative sign) narrows.
+    zero = [0.0, 0.0]
     panels = [
-        ("Low-rank (default)", r"$C+\tau^2FF^\top$: can only widen", widen([0.8, -0.5])),
-        ("Spectral, $a>0$", "long axis stretched", spectral([0.0, 0.8], zero)),
-        ("Spectral, $a<0$", "long axis narrowed", spectral([0.0, -1.2], zero)),
-        ("Spectral, $m$", "coordinates scaled: axes rotate", spectral(zero, [1.0, -1.0])),
+        (
+            "Low-rank (default)",
+            r"$C+\tau^2FF^\top$: can only widen",
+            correct([[0.8, -0.5]], "widen"),
+        ),
+        ("Reshape, + column", "long axis stretched", correct([0.8 * long_axis, zero], "reshape")),
+        (
+            "Reshape, \u2212 column",
+            "long axis narrowed",
+            correct([zero, 1.1 * long_axis], "reshape"),
+        ),
     ]
-    fig, axes = plt.subplots(1, 4, figsize=(13, 4.15))
+    fig, axes = plt.subplots(1, 3, figsize=(10, 4.15))
     for ax, (title, note, new) in zip(axes, panels, strict=True):
         landscape(ax)
         ellipse(ax, (0, 0), new, 1.5, fc=ORANGE + "1f", ec=ORANGE, lw=2.6)
@@ -198,9 +203,7 @@ def training():
             ha="left" if reward > 0 else "right", va="center", color=color, fontsize=18,
         )  # fmt: skip
     canvas.plot([mean_x, mean_x], [0.85, 4.95], color=INK, lw=1.5, ls=(0, (4, 3)))
-    canvas.plot(
-        [mean_x, mean_x, 3.7], [0.72, 0.32, 0.32], color=GREEN, lw=2, ls=(0, (5, 3))
-    )
+    canvas.plot([mean_x, mean_x, 3.7], [0.72, 0.32, 0.32], color=GREEN, lw=2, ls=(0, (5, 3)))
     arrow((3.7, 0.32), (3.7, 2.3), color=GREEN, linestyle=(0, (5, 3)))
     canvas.text(
         7.6, 0.42, "make corrections that beat the group mean more likely",

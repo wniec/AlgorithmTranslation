@@ -54,7 +54,6 @@ def make_checkpoint(policy: TranslationPolicy, split: dict) -> dict:
         "hidden": pair.encoder.hidden,
         "n_layers": len(pair.encoder.attn),
         "cov_rank": pair.decoder.cov_rank,
-        "use_history": pair.use_history,
         "cov_residual": pair.cov_residual,
         "cov_only": pair.cov_only,
         "split": split,
@@ -65,11 +64,15 @@ def _architecture(ckpt: dict) -> dict:
     # MadDE's archive used to be decoded point by point ("set_head").
     if ckpt["algo_b"] == "MADDE" and any("set_head" in k for k in ckpt["state_dict"]):
         raise SystemExit("this model targets MADDE and predates its computed prior; retrain it")
+    if ckpt.get("use_history"):
+        raise SystemExit(
+            "this model was trained with --use-history, which was removed; evaluate it "
+            "with commit 4130808 or retrain it"
+        )
     return {
         "hidden": ckpt.get("hidden", 64),
         "n_layers": ckpt.get("n_layers", 2),
         "cov_rank": ckpt.get("cov_rank", 4),
-        "use_history": ckpt.get("use_history", False),
         "cov_residual": ckpt.get("cov_residual", "widen"),
         "cov_only": ckpt.get("cov_only", False),
     }

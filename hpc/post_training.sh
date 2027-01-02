@@ -9,10 +9,10 @@
 #   hpc/post_training.sh --time=08:00:00 -- --switch-cdb 4 --reps 10
 #   LOCAL=1 hpc/post_training.sh -- --max-problems 10     # no Slurm, one by one
 #   SWEEP=pairs hpc/post_training.sh                      # one sweep's models
-#   SWEEP=MADDE_CMAES_grid hpc/post_training.sh -- --switch-cdb 4   # figures per model
+#   SWEEP=MADDE_CMAES_ablations hpc/post_training.sh -- --switch-cdb 4   # figures per model
 #
 # Sweeps: SWEEP=<name> takes the models in models/sweeps/<name>/ (where the
-# sweep scripts save them: pairs, MADDE_CMAES_grid) and writes
+# sweep scripts save them: pairs, MADDE_CMAES_ablations) and writes
 # to results/sweeps/<name>/ (OUT still overrides it). With no SWEEP and no models
 # given, it takes models/*.pt as before. SWEEP=list prints the sweeps found.
 #

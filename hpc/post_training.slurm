@@ -57,7 +57,7 @@ fi
 missing_args=()
 [[ ${#missing[@]} -gt 0 ]] && missing_args=(--missing "${missing[@]}")
 # REPORT_REFERENCE (exported by the submitting shell): a variant every other one is
-# tested against (versus_reference.csv), as hpc/sweeps/MADDE_CMAES_grid_eval.sh sets.
+# tested against (versus_reference.csv), as hpc/sweeps/MADDE_CMAES_ablations_eval.sh sets.
 ref_args=()
 [[ -n "${REPORT_REFERENCE:-}" ]] && ref_args=(--reference "${REPORT_REFERENCE}")
 "${UV[@]}" python -m algorithm_translation.analysis.compare_variants "${csvs[@]}" --out-dir "${OUT}" \

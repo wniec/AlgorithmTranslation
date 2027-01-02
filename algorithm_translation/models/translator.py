@@ -27,7 +27,6 @@ class Translator(nn.Module):
         n_layers: int = 2,
         n_heads: int = 4,
         cov_rank: int = 4,
-        use_history: bool = False,
         cov_residual: str = "widen",
         cov_only: bool = False,
     ):
@@ -35,18 +34,15 @@ class Translator(nn.Module):
         super().__init__()
         self.algo_a = algo_a
         self.algo_b = algo_b
-        self.use_history = use_history
         self.cov_residual = cov_residual
         self.cov_only = cov_only
-        self.encoder = StateEncoder(algo_a, hidden, n_layers, n_heads, use_history=use_history)
+        self.encoder = StateEncoder(algo_a, hidden, n_layers, n_heads)
         self.decoder = StateDecoder(algo_b, hidden, cov_rank, cov_residual, cov_only)
 
     def encode(self, state: CanonicalState, ctx: NormContext) -> Latent:
         if state.algo != self.algo_a:
             raise ValueError(f"translates {self.algo_a} states, got a {state.algo} state")
-        z = self.encoder(state, ctx)
-        z.frame = self.decoder.frame(state)
-        return z
+        return self.encoder(state, ctx)
 
     def build(self, coords: Tensor, state: CanonicalState, ctx: NormContext) -> CanonicalState:
         """The target state for action ``coords``, on ``state``'s population."""

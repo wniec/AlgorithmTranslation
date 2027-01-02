@@ -1,5 +1,5 @@
-"""Generalization scenarios (lopo / loio) keep train and test disjoint, and the
-trainer autosaves + evaluates checkpoints on the held-out split only."""
+"""The train/test split (cross-validation over BBOB functions) keeps train and test
+disjoint, and the trainer autosaves + evaluates checkpoints on the held-out split only."""
 
 import argparse
 
@@ -9,10 +9,9 @@ import torch
 from algorithm_translation.cli.scenario import add_scenario_args, resolve_test_ids
 from algorithm_translation.suite.bbob_splits import (
     ALL_FUNCTIONS,
-    DEFAULT_TRAIN_INSTANCES,
-    EASY_TRAIN_FUNCTIONS,
     INSTANCE_IDS,
-    scenario_split,
+    cv_folds,
+    cv_split,
 )
 from algorithm_translation.train_loop import load_policy, load_translator
 
@@ -22,46 +21,15 @@ def _parts(pid):
     return int(f[1:]), int(i[1:]), int(d[1:])
 
 
-def test_lopo_holds_out_functions():
-    train, test = scenario_split("lopo", [2, 3], split="easy")
+def test_cv_holds_out_functions_with_every_instance_and_dim_on_both_sides():
+    train, test = cv_split([2, 3], fold=1)
     train_f = {_parts(p)[0] for p in train}
     test_f = {_parts(p)[0] for p in test}
-    assert train_f == EASY_TRAIN_FUNCTIONS
-    assert test_f == ALL_FUNCTIONS - EASY_TRAIN_FUNCTIONS
-    assert not train_f & test_f
-
-
-def test_lopo_random_is_seeded_and_disjoint():
-    a = scenario_split("lopo", [2], split="random", seed=3)
-    b = scenario_split("lopo", [2], split="random", seed=3)
-    assert a == b
-    assert not {_parts(p)[0] for p in a[0]} & {_parts(p)[0] for p in a[1]}
-
-
-def test_loio_holds_out_instances():
-    train, test = scenario_split("loio", [2], train_instances=[1, 2], test_instances=[3])
-    assert {_parts(p)[0] for p in train} == {_parts(p)[0] for p in test} == ALL_FUNCTIONS
-    assert {_parts(p)[1] for p in train} == {1, 2}
-    assert {_parts(p)[1] for p in test} == {3}
-
-
-def test_lopo_default_uses_every_instance_on_both_sides():
-    train, test = scenario_split("lopo", [2], split="easy")
-    assert {_parts(p)[1] for p in train} == set(INSTANCE_IDS)
-    assert {_parts(p)[1] for p in test} == set(INSTANCE_IDS)
-
-
-def test_loio_default_instances():
-    train, test = scenario_split("loio", [2])
-    train_i = {_parts(p)[1] for p in train}
-    test_i = {_parts(p)[1] for p in test}
-    assert train_i == set(DEFAULT_TRAIN_INSTANCES) and len(train_i) == 10
-    assert test_i == set(INSTANCE_IDS) - train_i == {76, 77, 78, 79, 80}
-
-
-def test_loio_overlapping_instances_rejected():
-    with pytest.raises(ValueError):
-        scenario_split("loio", [2], train_instances=[1, 2], test_instances=[2, 3])
+    assert test_f == cv_folds()[1] and train_f == ALL_FUNCTIONS - test_f
+    for ids in (train, test):
+        assert {_parts(p)[1] for p in ids} == set(INSTANCE_IDS)
+        assert {_parts(p)[2] for p in ids} == {2, 3}
+    assert cv_split([2, 3], fold=1) == (train, test)  # deterministic
 
 
 def test_cli_only_offers_translatable_optimizers():
@@ -75,28 +43,12 @@ def test_cli_only_offers_translatable_optimizers():
 def test_eval_drops_training_problems():
     p = argparse.ArgumentParser()
     add_scenario_args(p, for_eval=True)
-    # Ask for a loio set whose test instances overlap the checkpoint's train set.
-    args = p.parse_args(
-        [
-            "--scenario",
-            "loio",
-            "-d",
-            "2",
-            "--instances",
-            "9",
-            "--test-instances",
-            "1",
-            "2",
-            "--functions",
-            "1",
-        ]
-    )
+    # A stored test set that (wrongly) overlaps the train set loses the shared problem.
     ckpt_split = {
-        "scenario": "loio",
         "train_ids": ["bbob_f001_i01_d02"],
-        "test_ids": ["bbob_f001_i02_d02"],
+        "test_ids": ["bbob_f001_i01_d02", "bbob_f001_i02_d02"],
     }
-    assert resolve_test_ids(args, ckpt_split) == ["bbob_f001_i02_d02"]
+    assert resolve_test_ids(p.parse_args([]), ckpt_split) == ["bbob_f001_i02_d02"]
 
 
 def test_train_autosaves_and_evaluates_heldout(tmp_path):
@@ -108,15 +60,8 @@ def test_train_autosaves_and_evaluates_heldout(tmp_path):
         "CMAES",
         "-d",
         "2",
-        "--scenario",
-        "lopo",
-        "--functions",
-        "1",
+        "--fold",
         "2",
-        "4",
-        "6",
-        "--instances",
-        "1",
         "--fe-multiplier",
         "200",
         "--n-individuals",
@@ -148,9 +93,9 @@ def test_train_autosaves_and_evaluates_heldout(tmp_path):
         assert (tmp_path / name).exists(), name
     ck = torch.load(tmp_path / "m_upd00002.pt", weights_only=False)
     split = ck["split"]
-    assert split["scenario"] == "lopo"
-    assert {_parts(p)[0] for p in split["train_ids"]} == {4, 6}
-    assert {_parts(p)[0] for p in split["test_ids"]} == {1, 2}
+    assert (split["split"], split["fold"], split["n_folds"]) == ("cv", 2, 3)
+    assert {_parts(p)[0] for p in split["test_ids"]} == cv_folds()[2]
+    assert {_parts(p)[0] for p in split["train_ids"]} == ALL_FUNCTIONS - cv_folds()[2]
     ev = ck["eval"]
     assert ev["update"] == 2
     assert ev["eval/PSO_to_CMAES/n_problems"] == 1
@@ -200,7 +145,7 @@ def test_train_autosaves_and_evaluates_heldout(tmp_path):
 
 
 def test_cv_folds_partition_every_function_once_stratified():
-    from algorithm_translation.suite.bbob_splits import BBOB_GROUPS, cv_folds
+    from algorithm_translation.suite.bbob_splits import BBOB_GROUPS
 
     folds = cv_folds(3, seed=0)
     assert sorted(f for fold in folds for f in fold) == sorted(ALL_FUNCTIONS)
@@ -210,16 +155,16 @@ def test_cv_folds_partition_every_function_once_stratified():
     assert cv_folds(3, seed=0) == folds and cv_folds(3, seed=1) != folds
 
 
-def test_lopo_cv_holds_out_one_fold():
+def test_cv_holds_out_every_function_once_over_the_folds():
     tests = []
     for k in range(3):
-        train, test = scenario_split("lopo", [2], split="cv", fold=k, n_folds=3)
+        train, test = cv_split([2], fold=k, n_folds=3)
         train_f, test_f = {_parts(p)[0] for p in train}, {_parts(p)[0] for p in test}
         assert not train_f & test_f and train_f | test_f == ALL_FUNCTIONS
         tests.append(test_f)
     assert set().union(*tests) == ALL_FUNCTIONS and sum(map(len, tests)) == 24
     with pytest.raises(ValueError):
-        scenario_split("lopo", [2], split="cv", fold=3, n_folds=3)
+        cv_split([2], fold=3, n_folds=3)
 
 
 def test_cv_split_is_recorded():

@@ -13,8 +13,7 @@ with a distribution or a model) are the exception: the state is computed from th
 handed-over points and the head only predicts a residual
 around it — per-coordinate shifts (D x n_shift; CMA-ES: mean and both evolution
 paths), a low-rank matrix factor (D x rank) and a few global log-scale shifts.
-The action is therefore ``(n_shift + rank) * D + n_scalar`` numbers (with the
-``spectral`` covariance residual, 2 in place of the rank) and a zero
+The action is therefore ``(n_shift + rank) * D + n_scalar`` numbers and a zero
 action reproduces the computed state exactly.
 
 The head also exposes an **action interface** for the RL trainer:
@@ -34,7 +33,6 @@ from algorithm_translation.models.encoder import Latent
 from algorithm_translation.models.layers import MLP
 from algorithm_translation.models.norm import NormContext
 from algorithm_translation.models.prior import COV_RESIDUALS, PRIORS
-from algorithm_translation.models.prior.residual import EigenFrame
 from algorithm_translation.state.canonical import CanonicalState
 from algorithm_translation.state.schema import Struct, get_spec, has_covariance
 
@@ -50,8 +48,7 @@ class StateDecoder(nn.Module):
     ):
         """``cov_residual`` (``prior/residual.py``) and ``cov_only`` (the action is the
         covariance factor alone; mean, paths and scales stay at the prior) apply to
-        targets with a full search covariance and are ignored for the others.
-        ``spectral`` has no rank: any ``cov_rank`` >= 1 gives the same decoder."""
+        targets with a full search covariance and are ignored for the others."""
         super().__init__()
         self.algo = algo
         self.hidden = hidden
@@ -67,17 +64,12 @@ class StateDecoder(nn.Module):
         if self.cov_only and cov_rank < 1:
             raise ValueError("cov_only needs cov_rank >= 1: there is nothing else to decode")
         self._build_kwargs = {"cov_residual": cov_residual} if keeps_cov else {}
-        self.spectral = keeps_cov and cov_residual == "spectral" and cov_rank > 0
         if self.prior is not None:
             if self._n_shift > 0:
                 self.pd_head = nn.Linear(hidden, self._n_shift)  # per-coordinate shifts
             if self._n_scalar > 0:
                 self.scalar_head = nn.Linear(hidden, self._n_scalar)
-            if self.spectral:
-                # input: axis token (H) + its variance and tie size (2)
-                self.eig_head = MLP([hidden + 2, hidden, 1])
-                self.diag_head = nn.Linear(hidden, 1)
-            elif self._uses_factor:
+            if self._uses_factor:
                 self.factor_head = nn.Linear(hidden, cov_rank)
             self._small_init()
             return
@@ -119,15 +111,6 @@ class StateDecoder(nn.Module):
         """Whether the prior's action carries a covariance factor block."""
         return self.prior is not None and self.prior.uses_factor and self.cov_rank > 0
 
-    @property
-    def _factor_width(self) -> int:
-        """Numbers per dimension in the action's covariance (or Hessian) block."""
-        return 2 if self.spectral else self.cov_rank
-
-    def frame(self, state: CanonicalState) -> EigenFrame | None:
-        """The principal axes the action is expressed in, if it uses them."""
-        return self.prior.frame(state) if self.spectral else None
-
     def _last_layers(self) -> list[nn.Linear]:
         """The output layer of each head."""
         return [m if isinstance(m, nn.Linear) else m.net[-1] for m in self.children()]
@@ -158,10 +141,7 @@ class StateDecoder(nn.Module):
         if self.prior is not None:
             if self._n_shift > 0:
                 segs.append(("pd", (D, self._n_shift)))
-            if self.spectral:
-                # Along the prior's principal axes, then along the coordinates.
-                segs += [("cov_eig", (D, 1)), ("cov_diag", (D, 1))]
-            elif self._uses_factor:
+            if self._uses_factor:
                 segs.append(("cov_L", (D, self.cov_rank)))
             if self._n_scalar > 0:
                 segs.append(("scalar", (self._n_scalar,)))
@@ -189,12 +169,7 @@ class StateDecoder(nn.Module):
         if self.prior is not None:
             if self._n_shift > 0:
                 parts.append(self.pd_head(tokens).reshape(B, -1))  # (B, D*n_shift)
-            if self.spectral:
-                axes = z.frame.tokens(tokens)
-                axes = torch.cat([axes, z.frame.features().to(axes.dtype)], dim=-1)
-                parts.append(self.eig_head(axes).reshape(B, -1))  # (B, D)
-                parts.append(self.diag_head(tokens).reshape(B, -1))  # (B, D)
-            elif self._uses_factor:
+            if self._uses_factor:
                 parts.append(self.factor_head(tokens).reshape(B, -1))  # (B, D*rank)
             if self._n_scalar > 0:
                 parts.append(self.scalar_head(z.global_vec))  # (B, n_scalar)
@@ -223,13 +198,12 @@ class StateDecoder(nn.Module):
             k = self._n_shift
             shift = coords[:, : D * k]
             shift = None if k == 0 else shift if k == 1 else shift.reshape(B, D, k)
-            width = self._factor_width if self._uses_factor else 0
-            factor_end = D * (k + width)
-            factor = coords[:, D * k : factor_end] if width else None
-            if self.spectral:  # two segments of D numbers -> two columns
-                factor = factor.reshape(B, 2, D).transpose(1, 2)
-            elif width:
-                factor = factor.reshape(B, D, width)
+            factor_end = D * k + (D * self.cov_rank if self._uses_factor else 0)
+            factor = (
+                coords[:, D * k : factor_end].reshape(B, D, self.cov_rank)
+                if self._uses_factor
+                else None
+            )
             scalars = coords[:, factor_end:] if self._n_scalar > 0 else None
             return self.prior.build(shared, ctx, shift, factor, scalars, **self._build_kwargs)
         out: dict[str, Tensor] = {}
