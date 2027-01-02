@@ -43,8 +43,9 @@ def train_grpo(
     policy: TranslationPolicy, envs, cfg: GRPOConfig, log_fn=None, on_update=None
 ) -> list[dict]:
     """Train ``policy`` with GRPO on ``envs`` (one per dimension) and return the
-    metrics of every update. ``on_update(u)`` runs after each update (e.g. the
-    autosave/eval ``Checkpointer``)."""
+    metrics of every update. ``on_update(u, executor)`` runs after each update (e.g. the
+    autosave/eval ``Checkpointer``) and may use the idle rollout workers (``executor``,
+    None with one worker)."""
     policy.to(cfg.device)
     network = [p for p in policy.parameters() if p is not policy.log_std]
     opt = torch.optim.Adam(
@@ -99,6 +100,6 @@ def train_grpo(
                     + (f" | lr {m['lr']:.2e}" if "lr" in m else "")
                 )
             if on_update is not None:
-                on_update(u)
+                on_update(u, collector.executor)
         pbar.close()
     return history

@@ -100,6 +100,11 @@ class GroupCollector:
                 initargs=(_pickle(self._cpu_policy), _pickle(envs), cfg),
             )
 
+    @property
+    def executor(self) -> ProcessPoolExecutor | None:
+        """The worker pool (None with one worker), idle between two ``collect`` calls."""
+        return self._pool
+
     def __enter__(self) -> GroupCollector:
         return self
 
@@ -133,5 +138,9 @@ class GroupCollector:
             finally:
                 torch.set_num_threads(threads)
         weights = _pickle(state)
-        tasks = [(self._version, weights, e) for e in episodes]
-        return [pickle.loads(b) for b in self._pool.map(_worker_collect, tasks)]
+        # The longest episodes first (the budget grows with the dimension), so that none
+        # starts last and keeps the other workers waiting. Returned in episode order.
+        order = sorted(episodes, key=lambda e: -self.envs[e % len(self.envs)].dim)
+        tasks = [(self._version, weights, e) for e in order]
+        groups = dict(zip(order, self._pool.map(_worker_collect, tasks), strict=True))
+        return [pickle.loads(groups[e]) for e in episodes]

@@ -363,10 +363,10 @@ def evaluate_heldout(
     max_problems=None,
     seed_reps=1,
     source_only=False,
-    n_workers=1,
+    executor=None,
 ):
     """Evaluate ``translator`` on ``test_ids`` with episodes run as ``config`` says
-    (``play_episode``), over ``n_workers`` processes.
+    (``play_episode``), on the processes of ``executor`` when given.
 
     The problem subset (``heldout_tasks``), switch points and optimizer seeds are a
     pure function of ``seed``, so repeated calls (e.g. successive checkpoints) score
@@ -378,7 +378,7 @@ def evaluate_heldout(
     """
     tasks = heldout_tasks(test_ids, seed, seed_reps, max_problems=max_problems)
     rows = run_tasks(
-        play_row, translator, tasks, config, n_workers=n_workers, seed=seed, source_only=source_only
+        play_row, translator, tasks, config, executor=executor, seed=seed, source_only=source_only
     )
     rows = [r for r in rows if r is not None]
     m = heldout_metrics(rows)

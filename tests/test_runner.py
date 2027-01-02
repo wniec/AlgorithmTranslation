@@ -57,3 +57,30 @@ def test_processes_and_an_interruption_do_not_change_the_rows(tmp_path):
 def test_a_failing_episode_is_reported():
     with pytest.raises(ValueError):
         _run([t._replace(problem_id="bbob_f99_i01_d02") for t in heldout_tasks(IDS, 1)[:1]])
+
+
+def test_training_evaluates_on_its_rollout_workers(tmp_path):
+    """Episodes of several dimensions and checkpoint evaluations, over one process or
+    two: the same weights and the same metrics."""
+    import json
+
+    from algorithm_translation.cli import train
+
+    def run(workers):
+        out = tmp_path / f"w{workers}.pt"
+        train.main(
+            f"SPSO CMAES -d 2 5 3 --fe-multiplier 100 --updates 2 --groups-per-update 5 "
+            f"--group-size 2 --epochs 1 --hidden 16 --n-layers 1 --save-every 1 "
+            f"--eval-max-problems 3 --mixture-fraction 0.5 --device cpu "
+            f"--n-workers {workers} --out {out}".split()
+        )
+        lines = (tmp_path / f"w{workers}.metrics.jsonl").read_text().splitlines()[1:]
+        metrics = [json.loads(line) for line in lines]
+        assert any("eval/SPSO_to_CMAES/reward/relative" in m for m in metrics)
+        for m in metrics:
+            m.pop("eval/seconds", None)
+        return torch.load(out, weights_only=False)["policy_state_dict"], metrics
+
+    (weights, metrics), (weights2, metrics2) = run(1), run(2)
+    assert metrics == metrics2
+    assert all(torch.equal(v, weights2[k]) for k, v in weights.items())

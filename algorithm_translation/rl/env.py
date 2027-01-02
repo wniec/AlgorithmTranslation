@@ -23,6 +23,7 @@ import numpy as np
 from algorithm_translation.rl.episode import EpisodeConfig, warm_up
 from algorithm_translation.rl.scoring import ScoredAction, SwitchPoint, SwitchScorer
 from algorithm_translation.seeding import Stream, derive_seed
+from algorithm_translation.suite.bbob_splits import problem_dim
 
 
 class TranslationEnv:
@@ -52,6 +53,11 @@ class TranslationEnv:
         """Pickled for a rollout worker without the current episode: its switch holds
         a live ioh problem, which is not picklable."""
         return {**self.__dict__, "scorer": None}
+
+    @property
+    def dim(self) -> int:
+        """The largest dimension of its problems (training has one env per dimension)."""
+        return max(problem_dim(pid) for pid in self.problem_ids)
 
     @property
     def reward_modes(self) -> tuple[str, ...]:

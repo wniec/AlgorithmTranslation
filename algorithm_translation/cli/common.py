@@ -320,17 +320,19 @@ class Checkpointer:
         self.logger = logger
         self.config = config
 
-    def __call__(self, u: int) -> None:
+    def __call__(self, u: int, executor=None) -> None:
+        """Save and evaluate after update ``u``, on the processes of ``executor`` (the
+        rollout workers, idle meanwhile) when given."""
         done = u + 1  # updates completed so far
         if not self.every or done % self.every:
             return
         t0 = time.time()
         metrics = {
             f"eval/{k}": v
-            for k, v in self._evaluate(self.test_ids, self.args.eval_max_problems).items()
+            for k, v in self._evaluate(self.test_ids, self.args.eval_max_problems, executor).items()
         }
         if self.args.eval_train_problems:
-            held_in = self._evaluate(self.train_ids, self.args.eval_train_problems)
+            held_in = self._evaluate(self.train_ids, self.args.eval_train_problems, executor)
             metrics.update({f"eval_train/{k}": v for k, v in held_in.items()})
 
         path = f"{self.stem}_upd{done:05d}{self.ext or '.pt'}"
@@ -349,7 +351,7 @@ class Checkpointer:
         )
         tqdm.write(f"[checkpoint] update {done}: saved {path} | {head}")
 
-    def _evaluate(self, ids, max_problems: int) -> dict:
+    def _evaluate(self, ids, max_problems: int, executor) -> dict:
         metrics, _ = evaluate_heldout(
             self.translator,
             ids,
@@ -357,5 +359,6 @@ class Checkpointer:
             seed=self.args.eval_seed,
             max_problems=max_problems,
             seed_reps=self.eval_reps,
+            executor=executor,
         )
         return metrics

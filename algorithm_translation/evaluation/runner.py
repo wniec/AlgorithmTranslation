@@ -13,7 +13,7 @@ import os
 import pickle
 import threading
 from collections.abc import Callable
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import Executor, ProcessPoolExecutor, as_completed
 from typing import NamedTuple
 
 import torch
@@ -119,6 +119,21 @@ def _work(task: Task) -> bytes:
     return pickle.dumps(result, protocol=pickle.HIGHEST_PROTOCOL)
 
 
+def _work_with(setup: bytes, key: str, task: Task) -> bytes:
+    """``_work`` in a process of someone else's pool, set up when ``setup`` is new to it."""
+    if _WORKER.get("key") != key:
+        play, translator, config, options = pickle.loads(setup)
+        _WORKER.update(
+            play=play,
+            translator=pickle.loads(translator),
+            suite=IOHSuite(),
+            config=config,
+            options=options,
+            key=key,
+        )
+    return _work(task)
+
+
 def run_tasks(
     play: Callable,
     translator,
@@ -126,6 +141,7 @@ def run_tasks(
     config: EpisodeConfig,
     *,
     n_workers: int = 1,
+    executor: Executor | None = None,
     store: EpisodeStore | None = None,
     progress: bool = False,
     **options,
@@ -133,7 +149,8 @@ def run_tasks(
     """``play(translator, problem_id, suite, config, problem_idx=, seed_rep=, **options)``
     for every task, in the order of ``tasks``. ``play`` must be a module-level function.
     Episodes already in ``store`` are not run again. Runs on a CPU copy of
-    ``translator``."""
+    ``translator``, in ``executor`` when given (its processes must use one torch thread,
+    as the rollout workers do), else in ``n_workers`` processes of its own."""
     done = dict(store.done) if store is not None else {}
     todo = [t for t in tasks if t not in done]
     # The longest first, so no process is left alone with one at the end.
@@ -155,21 +172,28 @@ def run_tasks(
         if bar is not None:
             bar.update()
 
+    def finish_all(futures: dict) -> None:
+        try:
+            for future in as_completed(futures):
+                finish(futures[future], future.result())
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            raise
+
     try:
-        if n_workers > 1 and len(todo) > 1:
+        if executor is not None:
+            setup = pickle.dumps(init)
+            key = hashlib.sha256(setup).hexdigest()
+            finish_all({executor.submit(_work_with, setup, key, t): t for t in todo})
+        elif n_workers > 1 and len(todo) > 1:
             with ProcessPoolExecutor(
                 max_workers=min(n_workers, len(todo)),
                 mp_context=mp.get_context("spawn"),  # live ioh problems are not fork-safe
                 initializer=_init_worker,
                 initargs=init,
             ) as pool:
-                futures = {pool.submit(_work, t): t for t in todo}
-                try:
-                    for future in as_completed(futures):
-                        finish(futures[future], future.result())
-                except BaseException:
-                    pool.shutdown(wait=False, cancel_futures=True)
-                    raise
+                finish_all({pool.submit(_work, t): t for t in todo})
         elif todo:
             # One torch thread, as in the workers: the last digits depend on it.
             threads = torch.get_num_threads()
