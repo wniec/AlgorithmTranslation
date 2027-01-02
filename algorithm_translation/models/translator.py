@@ -9,13 +9,13 @@ are decoded.
 from __future__ import annotations
 
 import numpy as np
+import torch
 from torch import Tensor, nn
 
 from algorithm_translation.models.encoder import Latent, StateEncoder
 from algorithm_translation.models.heads import StateDecoder
 from algorithm_translation.models.norm import NormContext
-from algorithm_translation.models.prior import target_population
-from algorithm_translation.state.canonical import CanonicalState, resample_population
+from algorithm_translation.state.canonical import CanonicalState, collate, resample_population
 
 
 class Translator(nn.Module):
@@ -27,7 +27,6 @@ class Translator(nn.Module):
         n_layers: int = 2,
         n_heads: int = 4,
         cov_rank: int = 4,
-        use_history: bool = False,
         cov_residual: str = "widen",
         cov_only: bool = False,
     ):
@@ -35,10 +34,7 @@ class Translator(nn.Module):
         super().__init__()
         self.algo_a = algo_a
         self.algo_b = algo_b
-        self.use_history = use_history
-        self.cov_residual = cov_residual
-        self.cov_only = cov_only
-        self.encoder = StateEncoder(algo_a, hidden, n_layers, n_heads, use_history=use_history)
+        self.encoder = StateEncoder(algo_a, hidden, n_layers, n_heads)
         self.decoder = StateDecoder(algo_b, hidden, cov_rank, cov_residual, cov_only)
 
     def encode(self, state: CanonicalState, ctx: NormContext) -> Latent:
@@ -57,9 +53,30 @@ class Translator(nn.Module):
             specific=self.decoder.build_state(coords, ctx, state),
         )
 
-    def translate(self, state: CanonicalState, ctx: NormContext) -> CanonicalState:
-        coords = self.decoder.action_mean(self.encode(state, ctx), state.positions, ctx)
-        return self.build(coords, state, ctx)
+    def mean_action(self, batch: CanonicalState, ctx: NormContext) -> Tensor:
+        """The deterministic action (B, A) for a batched source state."""
+        return self.decoder.action_mean(self.encode(batch, ctx), batch.positions, ctx)
+
+    def translate(self, batch: CanonicalState, ctx: NormContext) -> CanonicalState:
+        """The batched target state of the mean action, on the source's population."""
+        return self.build(self.mean_action(batch, ctx), batch, ctx)
+
+    @torch.no_grad()
+    def hand_off_mean(
+        self,
+        state: CanonicalState,
+        n_target: int | None = None,
+        rng: np.random.Generator | None = None,
+        pool=None,
+    ) -> tuple[CanonicalState, Tensor]:
+        """The un-batched hand-off of the mean action for an un-batched source
+        ``state`` (``hand_off``), and that action (A,): the flat normalized
+        coordinates, for a target with a computed prior the residual around it."""
+        batch = collate([state])
+        ctx = NormContext.from_state(batch)
+        coords = self.mean_action(batch, ctx)
+        rng = rng if rng is not None else np.random.default_rng(0)
+        return self.hand_off(coords, batch, ctx, n_target, rng, pool), coords[0]
 
     def hand_off(
         self,
@@ -72,13 +89,9 @@ class Translator(nn.Module):
     ) -> CanonicalState:
         """The un-batched state handed to the target for one action ``coords``
         (1, A), decoded from the single-sample ``batch``, with a population of
-        ``n_target`` points (None: the source's).
-
-        A target whose prior is fitted on its own population (BOBYQA) is decoded on
-        the resized one, every other target on the source's and resized after. A
-        larger population is filled from the source's hand-off ``pool``
+        ``n_target`` points (None: the source's): decoded on the source's population
+        and resized after, a larger one filled from the source's hand-off ``pool``
         (``native_pool``)."""
-        batch = target_population(self.algo_b, batch, n_target, rng, pool)
         out = self.build(coords, batch, ctx).index(0)
         if n_target is not None and n_target != out.n:
             out = resample_population(out, n_target, rng, pool)

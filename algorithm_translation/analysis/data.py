@@ -183,20 +183,26 @@ def load_wandb_run(run_path: str, label: str | None = None) -> Run:
 # --------------------------------------------------------------------------- #
 
 
+# The two kinds of held-out problems, always reported apart: mixtures are blends of the
+# same few functions and outnumber the plain problems at a high --mixture-fraction.
+BBOB, MA_BBOB = "BBOB", "MA-BBOB"
+
+
+def with_set(df: pd.DataFrame) -> pd.DataFrame:
+    """``df`` with the problem set of each episode (``set``), from its ``function``."""
+    if "set" in df or "function" not in df:
+        return df
+    return df.assign(set=np.where(df["function"] == "mix", MA_BBOB, BBOB))
+
+
 def current_names(name: str) -> str:
-    """A metric or column name as written now: the **population** hand-off used to be
-    called ``lossy``."""
+    """The **population** hand-off was called ``lossy`` in older files."""
     return name.replace("lossy", "population")
 
 
 def read_episodes(path: str) -> pd.DataFrame:
-    """One eval CSV under the current column names. A CSV written before the runs without
-    a switch were saved gets ``target_only`` from ``reward_coldtarget``; its
-    ``source_only`` was never run and stays missing until the model is evaluated again."""
-    df = pd.read_csv(path).rename(columns=current_names)
-    if "aocc_target_only" not in df and {"aocc_translated", "reward_coldtarget"} <= set(df):
-        df = df.assign(aocc_target_only=df["aocc_translated"] - df["reward_coldtarget"])
-    return df
+    """One eval CSV (``uv run eval --save``), with the ``set`` of each episode."""
+    return with_set(pd.read_csv(path).rename(columns=current_names))
 
 
 def load_episodes(paths: list[str], labels: list[str] | None = None) -> pd.DataFrame:
@@ -229,8 +235,34 @@ def outcome(a: pd.Series, b: pd.Series) -> pd.Series:
     )
 
 
+def outcome_counts(df: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
+    """Wins, ties and losses of the translated hand-off by AOCC, per ``keys`` and
+    baseline run (``vs``).
+
+    ``wins`` / ``ties`` / ``losses`` count problems, each by its mean AOCC difference
+    over all its episodes (optimizer seeds and trained models), so a problem counts once
+    however often it was run; ``episode_*`` count the single episodes."""
+    rows = []
+    for key, g in df.groupby(keys, sort=False):
+        for k in (*HANDOFFS, *REFERENCES):
+            if k == "translated" or f"aocc_{k}" not in g:
+                continue
+            known = g[g[f"aocc_{k}"].notna()]
+            if known.empty:
+                continue
+            means = known.groupby("problem_id")[["aocc_translated", f"aocc_{k}"]].mean()
+            row = dict(zip(keys, key, strict=True)) | {"vs": k}
+            for prefix, t in (("", means), ("episode_", known)):
+                n = outcome(t["aocc_translated"], t[f"aocc_{k}"]).value_counts()
+                for kind, name in (("win", "wins"), ("tie", "ties"), ("loss", "losses")):
+                    row[f"{prefix}{name}"] = int(n.get(kind, 0))
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
 def episode_summary(df: pd.DataFrame) -> pd.DataFrame:
-    """Per (label, direction, function) and over all functions (``all``): the
+    """Per (label, direction, BBOB function) and over each problem set (``all``, with
+    the ``set``; BBOB and mixtures are never pooled): the
     episode and problem counts, mean AOCC gain over the prior with a 95% CI
     half-width (over problems, each averaged over its seeds),
     win rate against the prior (ties count half, as ``win_rate/aocc_vs_prior``)
@@ -242,8 +274,10 @@ def episode_summary(df: pd.DataFrame) -> pd.DataFrame:
     )
     rows = []
     for (label, direction), g in df.groupby(["label", "direction"], sort=False):
-        groups = [*sorted(g.groupby("function"), key=lambda t: t[0]), ("all", g)]
-        for fn, gg in groups:
+        plain = g[g["set"] == BBOB]
+        groups = [(BBOB, fn, gg) for fn, gg in plain.groupby("function")]
+        groups += [(name, "all", gg) for name, gg in g.groupby("set")]  # BBOB, MA-BBOB
+        for name, fn, gg in groups:
             d = gg["aocc_diff"].to_numpy(float)
             n = len(d)
             # Seeds of one problem share its switch point: the CI treats the
@@ -256,6 +290,7 @@ def episode_summary(df: pd.DataFrame) -> pd.DataFrame:
                 {
                     "label": label,
                     "direction": direction,
+                    "set": name,
                     "function": fn,
                     "episodes": n,
                     "problems": k,
@@ -269,7 +304,7 @@ def episode_summary(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def ert_table(df: pd.DataFrame, by: tuple[str, ...] = ("function", "dim")) -> pd.DataFrame:
-    """Expected Running Time per (label, direction, *by, target), one row per
+    """Expected Running Time per (label, direction, set, *by, target), one row per
     group and target, coarsest target first.
 
     ``ert_<run>`` (each hand-off, and each optimizer alone) is in FEs per
@@ -288,8 +323,9 @@ def ert_table(df: pd.DataFrame, by: tuple[str, ...] = ("function", "dim")) -> pd
             cols.setdefault(float(m.group(2)), {})[m.group(1)] = c
     if df.empty or not cols:
         return pd.DataFrame()
+    df = with_set(df)
     rows = []
-    keys = ["label", "direction", *by]
+    keys = ["label", "direction", "set", *by]
     for key, g in df.groupby(keys, sort=False):
         for target in sorted(cols, reverse=True):
             # An input without the columns (older CSV) or without an optimum is NaN.
@@ -318,7 +354,7 @@ def _speedup(prior: float, translated: float) -> float:
 
 
 def ert_summary(df: pd.DataFrame) -> pd.DataFrame:
-    """``ert_table`` over all episodes of each (label, direction), with the
+    """``ert_table`` over all episodes of each (label, direction, set), with the
     speedup taken per function and dimension instead of from the pooled ERTs,
     which the hardest functions dominate: ``speedup_vs_prior`` is the geometric
     mean over the ``cells`` (function x dimension) where both hand-offs reached
@@ -328,8 +364,8 @@ def ert_summary(df: pd.DataFrame) -> pd.DataFrame:
     if pooled.empty:
         return pooled
     rows = []
-    for (label, direction, target), g in ert_table(df).groupby(
-        ["label", "direction", "target"], sort=False
+    for (label, direction, problem_set, target), g in ert_table(df).groupby(
+        ["label", "direction", "set", "target"], sort=False
     ):
         s = g["speedup_vs_prior"].to_numpy(float)
         both = s[np.isfinite(s) & (s > 0)]
@@ -337,6 +373,7 @@ def ert_summary(df: pd.DataFrame) -> pd.DataFrame:
             {
                 "label": label,
                 "direction": direction,
+                "set": problem_set,
                 "target": target,
                 "speedup_vs_prior": np.exp(np.log(both).mean()) if len(both) else np.nan,
                 "cells": len(both),
@@ -345,7 +382,7 @@ def ert_summary(df: pd.DataFrame) -> pd.DataFrame:
             }
         )
     return pooled.drop(columns="speedup_vs_prior").merge(
-        pd.DataFrame(rows), on=["label", "direction", "target"]
+        pd.DataFrame(rows), on=["label", "direction", "set", "target"]
     )
 
 

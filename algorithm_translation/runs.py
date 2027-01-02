@@ -94,7 +94,7 @@ _DEFAULT_POPULATION: dict[tuple[str, int, int], int] = {}
 
 def default_population(algo: str, cfg: dict, max_fe: int) -> int:
     """The population ``algo`` builds for itself on this problem when given no
-    size (BOBYQA: 2D + 1; MadDE: its initial 2·D², capped by the budget)."""
+    size (CMA-ES: 4 + 3 ln D; MadDE: its initial 2·D², capped by the budget)."""
     key = (algo, int(cfg["ndim_problem"]), int(max_fe))
     if key not in _DEFAULT_POPULATION:
         opt = make_optimizer(algo, cfg, max_fe=max_fe, target_fe=max_fe, seed=0)
@@ -112,8 +112,8 @@ def handoff_size(
     hand-off pool) and synthesizing the rest if those run out. Without one
     (``None``), the target gets its own default population: the best that many
     of the source's population and pool together, and never synthesized
-    points, which would carry values nobody evaluated (BOBYQA would interpolate
-    them). ``None`` when the source has no population to hand over."""
+    points, which would carry values nobody evaluated. ``None``
+    when the source has no population to hand over."""
     if n_individuals is not None:
         return n_individuals
     x = native.get("x")
@@ -134,15 +134,15 @@ def handoff_pool_size(target_algo: str, cfg: dict, max_fe: int, n_individuals: i
 
 def shared_handoff(
     native: dict,
+    target_algo: str,
     n_target: int | None = None,
-    target_algo: str | None = None,
     rng: np.random.Generator | None = None,
 ) -> dict:
-    """The hand-off of the population alone: only the shared population (positions,
-    values, best), dropping every algorithm-specific field. With ``n_target``
-    (and the ``target_algo`` it is for), the population is resized like a
-    translated hand-off (``resample_population``), filling a larger
-    population from the source's hand-off pool."""
+    """The hand-off of the population alone to ``target_algo``: only the shared
+    population (positions, values, best), dropping every algorithm-specific field.
+    With ``n_target`` the population is resized like a translated hand-off
+    (``resample_population``), filling a larger population from the source's
+    hand-off pool."""
     x, y = native["x"], native["y"]
     if n_target is not None and n_target != len(x):
         shared = CanonicalState(

@@ -14,10 +14,10 @@ counterfactual baselines selected by the reward mode:
   same post-switch window;
 * ``mixed``      — alias for ``noswitch,relative``.
 
-A comma-separated list of modes sums their rewards. Each run's segment is scored
-by ``rl.reward.run_term`` (AOCC by default). Baselines do not depend on the
-action, so they are computed once per (mode, seed) and cached: scoring several
-candidates from the same switch (GRPO) runs each counterfactual only once.
+A comma-separated list of modes sums their rewards. Each run's segment is scored by
+``rl.reward.run_term`` (AOCC by default). Baselines do not depend on the action, so they
+are computed once per (mode, seed) and cached: scoring several candidates from the same
+switch (GRPO) runs each counterfactual only once.
 """
 
 from __future__ import annotations
@@ -82,7 +82,8 @@ class SwitchPoint:
 @dataclass
 class ScoredAction:
     reward: float
-    components: dict[str, float]  # per-mode reward, each averaged over seeds
+    # Per-mode reward, each averaged over seeds.
+    components: dict[str, float]
 
 
 @dataclass
@@ -133,7 +134,7 @@ class SwitchScorer:
         rng = np.random.default_rng(seed)
         if has_prior(sw.target_algo):
             return prior_native(sw.source_algo, sw.source_native, sw.target_algo, n, rng)
-        return shared_handoff(sw.source_native, n, sw.target_algo, rng)
+        return shared_handoff(sw.source_native, sw.target_algo, n, rng)
 
     def baseline(self, mode: str, seed: int) -> float:
         """The ``mode`` counterfactual's score under ``seed`` (cached)."""
@@ -209,4 +210,4 @@ class SwitchScorer:
             )
             for mode in self.modes
         }
-        return ScoredAction(reward=float(sum(components.values())), components=components)
+        return ScoredAction(float(sum(components.values())), components)

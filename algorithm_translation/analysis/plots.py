@@ -1,36 +1,43 @@
-"""Static figures (PNG/PDF) for training runs and eval episodes.
+"""Figures for training runs and eval episodes (``uv run analyze``), in plotly.
 
-Colors: categorical series take the fixed slot order below (never cycled; a
-run keeps its color in every figure); polarity (translated better / worse than
-the prior) uses the blue <-> red diverging pair with a gray midpoint. Identity
-is never color alone: every multi-series figure has a legend, held-in curves
-are dashed, outcome bars are labelled.
+Each ``plot_*`` writes interactive HTML and, when kaleido can render one, a static
+``fmt`` file (``common.write``), and returns the path to show (None when there is
+nothing to plot). The style is ``analysis.common``'s.
 """
 
 from __future__ import annotations
 
-import matplotlib
+import math
+import textwrap
 
-matplotlib.use("Agg")
-
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
-from matplotlib.ticker import MaxNLocator
+import plotly.graph_objects as go
 
+from algorithm_translation.analysis.common import (
+    BAD,
+    COLORS,
+    DIVERGING,
+    GOOD,
+    INK_PRIMARY,
+    INK_SECONDARY,
+    SURFACE,
+    TIE,
+    figure,
+    rgba,
+    series_color,
+    series_dash,
+    write,
+)
 from algorithm_translation.analysis.data import (
+    BBOB,
     KEY_METRICS,
+    MA_BBOB,
     Run,
     eval_directions,
     eval_wide,
     outcome,
 )
-
-SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
-TEXT, TEXT_2, GRID, SURFACE = "#191919", "#666666", "#e6e6e6", "#ffffff"
-GOOD, NEUTRAL, BAD = "#257de0", "#c8c8c8", "#ec4647"
-DIVERGING = LinearSegmentedColormap.from_list("gain", [BAD, "#efefef", GOOD])
 
 TRAINING_PANELS = [
     ("mean_return", "training reward"),
@@ -46,76 +53,65 @@ EVAL_TITLES = {
     "win_rate/translated_vs_population": "win rate vs population (final value)",
     "log10_prec/translated": "log10 precision, translated",
 }
-REFERENCE = {"reward/relative": 0.0, "win_rate/aocc_vs_prior": 0.5,
-             "win_rate/translated_vs_population": 0.5}
+REFERENCE = {
+    "reward/relative": 0.0,
+    "win_rate/aocc_vs_prior": 0.5,
+    "win_rate/translated_vs_population": 0.5,
+}
+SPLIT_STYLE = (("held-out", "solid", "circle"), ("held-in", "dash", "square"))
+RUNS = ("translated", "prior", "population", "cold", "source_only", "target_only")
 
 
-def style() -> None:
-    plt.rcParams.update(
-        {
-            "figure.facecolor": SURFACE,
-            "axes.facecolor": SURFACE,
-            "axes.edgecolor": GRID,
-            "axes.labelcolor": TEXT_2,
-            "axes.titlesize": 10,
-            "axes.titlecolor": TEXT,
-            "axes.titleweight": "bold",
-            "axes.titlelocation": "left",
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-            "axes.grid": True,
-            "axes.axisbelow": True,
-            "grid.color": GRID,
-            "grid.linewidth": 0.6,
-            "xtick.color": TEXT_2,
-            "ytick.color": TEXT_2,
-            "xtick.labelsize": 8,
-            "ytick.labelsize": 8,
-            "legend.frameon": False,
-            "legend.fontsize": 8,
-            "lines.linewidth": 1.5,
-            "font.size": 9,
-            "savefig.dpi": 160,
-            "savefig.bbox": "tight",
-        }
+def _grid(n: int, ncols: int = 3) -> tuple[int, int, list[tuple[int, int]]]:
+    """Rows, columns and the (row, col) of each of ``n`` panels."""
+    ncols = max(1, min(ncols, n))
+    nrows = math.ceil(n / ncols)
+    return nrows, ncols, [(i // ncols + 1, i % ncols + 1) for i in range(n)]
+
+
+def _note(fig: go.Figure, text: str) -> None:
+    """A footnote under the x-axis titles, wrapped to the figure's width."""
+    lines = textwrap.wrap(text, max(40, int((fig.layout.width - 110) / 5.5)))
+    fig.update_layout(margin_b=70 + 14 * len(lines))
+    fig.add_annotation(
+        text="<br>".join(lines),
+        align="left",
+        xref="paper",
+        yref="paper",
+        x=0,
+        y=0,
+        yshift=-52,
+        xanchor="left",
+        yanchor="top",
+        showarrow=False,
+        font={"size": 10, "color": INK_SECONDARY},
     )
 
 
-def color(i: int) -> str:
-    """Slot ``i`` of the categorical order; past eight, series repeat with a
-    different line style (see ``linestyle``) rather than a generated hue."""
-    return SERIES[i % len(SERIES)]
+def _reference(fig: go.Figure, y: float, row: int, col: int) -> None:
+    fig.add_hline(y=y, line={"color": INK_SECONDARY, "width": 1, "dash": "dash"}, row=row, col=col)
 
 
-def linestyle(i: int) -> str:
-    return ["-", ":", "-."][(i // len(SERIES)) % 3]
+def _direction(direction: str) -> str:
+    return direction.replace("_to_", " → ")
 
 
-def _grid(n: int, ncols: int = 3, w: float = 4.0, h: float = 2.8):
-    ncols = min(ncols, n)
-    nrows = int(np.ceil(n / ncols))
-    fig, axes = plt.subplots(nrows, ncols, figsize=(w * ncols, h * nrows), squeeze=False)
-    for ax in axes.flat[n:]:
-        ax.set_visible(False)
-    return fig, list(axes.flat[:n])
+def _panels(df: pd.DataFrame, by_set: bool = True) -> list[tuple[str, str, pd.DataFrame]]:
+    """``(label, direction, rows)`` per panel: one per input and direction, and with
+    ``by_set`` one per problem set (BBOB, MA-BBOB), which are never pooled."""
+    keys = ["label", "direction"] + (["set"] if by_set else [])
+    return [(key[0], key[1], g) for key, g in df.groupby(keys, sort=False)]
 
 
-def _update_axis(ax) -> None:
-    ax.set_xlabel("update")
-    ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+def _panel_titles(panels) -> list[str]:
+    return [
+        f"{label}: {_direction(direction)} ({' + '.join(g['set'].unique())})"
+        for label, direction, g in panels
+    ]
 
 
-def _ref_line(ax, y) -> None:
-    ax.axhline(y, color=TEXT_2, linewidth=0.8, linestyle="--", zorder=1)
-
-
-def _finish(fig, path: str, title: str | None = None) -> str:
-    if title:
-        fig.suptitle(title, x=0.01, ha="left", color=TEXT, fontweight="bold")
-    fig.tight_layout()
-    fig.savefig(path)
-    plt.close(fig)
-    return path
+# Names of the overall rows, next to the single functions.
+SET_ROWS = {BBOB: "all BBOB", MA_BBOB: MA_BBOB}
 
 
 # --------------------------------------------------------------------------- #
@@ -123,68 +119,95 @@ def _finish(fig, path: str, title: str | None = None) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def plot_training(runs: list[Run], path: str, smooth: int = 10) -> str | None:
-    """Per-update training metrics: raw (faint) and a ``smooth``-update
-    rolling mean, one color per run."""
+def plot_training(runs: list[Run], out_dir: str, name: str, fmt: str = "png", smooth: int = 10):
+    """Per-update training metrics: raw (faint) and a ``smooth``-update rolling mean,
+    one colour per run."""
     panels = [(k, t) for k, t in TRAINING_PANELS if any(k in r.history for r in runs)]
-    reward_modes = sorted({c for r in runs for c in r.history.columns if c.startswith("reward/")})
     if not panels:
         return None
-    fig, axes = _grid(len(panels))
-    for ax, (key, title) in zip(axes, panels, strict=True):
+    nrows, ncols, cells = _grid(len(panels))
+    fig = figure(nrows, ncols, [t for _, t in panels], 380 * ncols + 80, 300 * nrows + 140)
+    for (key, _), (row, col) in zip(panels, cells, strict=True):
         for i, run in enumerate(runs):
             h = run.history
             if key not in h:
                 continue
             y = h[key].astype(float)
-            ax.plot(h["update"], y, color=color(i), alpha=0.2, linewidth=0.8)
-            ax.plot(h["update"], y.rolling(smooth, min_periods=1).mean(), color=color(i),
-                    linestyle=linestyle(i), label=run.label)
+            c = series_color(i)
+            fig.add_trace(
+                go.Scatter(x=h["update"], y=y, mode="lines", showlegend=False, hoverinfo="skip",
+                           line={"color": rgba(c, 0.25), "width": 1}),
+                row=row, col=col,
+            )  # fmt: skip
+            fig.add_trace(
+                go.Scatter(
+                    x=h["update"],
+                    y=y.rolling(smooth, min_periods=1).mean(),
+                    mode="lines",
+                    name=run.label,
+                    legendgroup=run.label,
+                    showlegend=(row, col) == (1, 1),
+                    line={"color": c, "width": 2, "dash": series_dash(i)},
+                ),
+                row=row,
+                col=col,
+            )
         if key == "mean_return":
-            _ref_line(ax, 0.0)
-        ax.set_title(title)
-        _update_axis(ax)
-    if len(runs) > 1:
-        axes[0].legend(loc="best")
+            _reference(fig, 0.0, row, col)
+        fig.update_xaxes(title_text="update", row=row, col=col)
+    reward_modes = sorted({c for r in runs for c in r.history.columns if c.startswith("reward/")})
     note = f"thin: per update; bold: {smooth}-update rolling mean"
     if reward_modes:
         note += " | reward parts logged: " + ", ".join(reward_modes)
-    fig.text(0.01, -0.01, note, color=TEXT_2, fontsize=8)
-    return _finish(fig, path, "Training")
+    _note(fig, note)
+    fig.update_layout(title={"text": "Training", "x": 0.01})
+    return write(fig, out_dir, name, fmt)
 
 
-def plot_eval_curves(runs: list[Run], path: str) -> str | None:
-    """Checkpoint evals over training: held-out solid, held-in dashed, one
-    color per run x direction."""
+def plot_eval_curves(runs: list[Run], out_dir: str, name: str, fmt: str = "png"):
+    """Checkpoint evals over training: held-out solid, held-in dashed, one colour per
+    run x direction."""
     series = [(r, d) for r in runs if not r.evals.empty for d in eval_directions(r)]
     metrics = [m for m in KEY_METRICS if any(m in set(r.evals["metric"]) for r, _ in series)]
     if not metrics:
         return None
-    fig, axes = _grid(len(metrics), ncols=2, w=5.0, h=3.0)
+    nrows, ncols, cells = _grid(len(metrics), ncols=2)
+    titles = [EVAL_TITLES.get(m, m) for m in metrics]
+    fig = figure(nrows, ncols, titles, 480 * ncols + 80, 300 * nrows + 140)
     multi_dir = any(len(eval_directions(r)) > 1 for r in runs)
-    for ax, m in zip(axes, metrics, strict=True):
+    for m, (row, col) in zip(metrics, cells, strict=True):
         for i, (run, direction) in enumerate(series):
-            name = run.label + (f" · {direction.replace('_to_', '→')}" if multi_dir else "")
-            for split, ls, mk in (("held-out", "-", "o"), ("held-in", "--", "s")):
+            label = run.label + (f" · {_direction(direction)}" if multi_dir else "")
+            for split, dash, symbol in SPLIT_STYLE:
                 w = eval_wide(run, split, direction)
                 if w.empty or m not in w:
                     continue
-                ax.plot(w["update"], w[m], color=color(i), linestyle=ls, marker=mk,
-                        markersize=3.5, label=f"{name} ({split})")
+                name_ = f"{label} ({split})"
+                fig.add_trace(
+                    go.Scatter(
+                        x=w["update"], y=w[m], mode="lines+markers", name=name_,
+                        legendgroup=name_, showlegend=(row, col) == (1, 1),
+                        line={"color": series_color(i), "dash": dash, "width": 2},
+                        marker={"symbol": symbol, "size": 6},
+                    ),
+                    row=row, col=col,
+                )  # fmt: skip
         if m in REFERENCE:
-            _ref_line(ax, REFERENCE[m])
-        ax.set_title(EVAL_TITLES.get(m, m))
-        _update_axis(ax)
-    handles, labels = axes[0].get_legend_handles_labels()
-    if len(handles) > 1:
-        fig.legend(handles, labels, loc="lower center", ncol=min(len(handles), 3),
-                   bbox_to_anchor=(0.5, -0.02 - 0.03 * (len(handles) // 3)))
-    return _finish(fig, path, "Checkpoint evals (solid: held-out, dashed: held-in)")
+            _reference(fig, REFERENCE[m], row, col)
+        fig.update_xaxes(title_text="update", row=row, col=col)
+    fig.update_layout(
+        title={"text": "Checkpoint evals (solid: held-out, dashed: held-in)", "x": 0.01}
+    )
+    return write(fig, out_dir, name, fmt)
 
 
-def plot_by_function(run: Run, split: str, path: str) -> str | None:
-    """Heatmap, function x checkpoint, of the AOCC gain over the prior; one
-    panel per direction. Blue = translated better than the prior."""
+def _heatmap_height(n_rows: int) -> int:
+    return 26 * n_rows + 190
+
+
+def plot_by_function(run: Run, split: str, out_dir: str, name: str, fmt: str = "png"):
+    """Heatmap, function x checkpoint, of the AOCC gain over the prior; one panel per
+    direction. Blue = translated better than the prior."""
     e = run.evals
     e = e[(e["split"] == split) & e["metric"].str.match(r"by_fn/[^/]+/reward/relative$")]
     dirs = [d for d in eval_directions(run) if d != "mean" and d in set(e["direction"])]
@@ -192,32 +215,31 @@ def plot_by_function(run: Run, split: str, path: str) -> str | None:
         return None
     e = e.assign(function=e["metric"].str.split("/").str[1])
     vmax = float(np.nanpercentile(np.abs(e["value"]), 98)) or 1e-6
-    n_upd = e["update"].nunique()
-    n_fn = e["function"].nunique()
-    fig, axes = plt.subplots(
-        1, len(dirs), figsize=(max(5.0, 0.22 * n_upd + 2.5) * len(dirs), 0.32 * n_fn + 1.9),
-        squeeze=False, layout="constrained",
-    )
-    for ax, direction in zip(axes[0], dirs, strict=True):
+    n_upd, n_fn = e["update"].nunique(), e["function"].nunique()
+    fig = figure(
+        1, len(dirs), [_direction(d) for d in dirs],
+        max(420, 18 * n_upd + 220) * len(dirs), _heatmap_height(n_fn),
+    )  # fmt: skip
+    for col, direction in enumerate(dirs, start=1):
         t = e[e["direction"] == direction].pivot_table(
             index="function", columns="update", values="value"
         )
-        im = ax.imshow(t.to_numpy(), aspect="auto", cmap=DIVERGING,
-                       norm=TwoSlopeNorm(0.0, -vmax, vmax), interpolation="nearest")
-        ax.set_yticks(range(len(t.index)), t.index)
-        step = max(1, len(t.columns) // 12)
-        ax.set_xticks(range(0, len(t.columns), step), t.columns[::step])
-        ax.set_xlabel("update")
-        ax.grid(False)
-        ax.set_title(direction.replace("_to_", " → "))
-    cb = fig.colorbar(im, ax=axes[0].tolist(), shrink=0.9)
-    cb.set_label("AOCC gain over prior (blue: better)")
-    cb.outline.set_visible(False)
-    fig.suptitle(f"{run.label}: gain over the prior by function ({split})", x=0.01,
-                 ha="left", color=TEXT, fontweight="bold")
-    fig.savefig(path, bbox_inches=None)
-    plt.close(fig)
-    return path
+        fig.add_trace(
+            go.Heatmap(
+                z=t.to_numpy(), x=[str(u) for u in t.columns], y=list(t.index),
+                colorscale=DIVERGING, zmid=0.0, zmin=-vmax, zmax=vmax,
+                showscale=col == len(dirs),
+                colorbar={"title": {"text": "AOCC gain<br>over prior"}},
+                hovertemplate="%{y}, update %{x}: %{z:+.4f}<extra></extra>",
+            ),
+            row=1, col=col,
+        )  # fmt: skip
+        fig.update_xaxes(title_text="update", type="category", row=1, col=col)
+        fig.update_yaxes(autorange="reversed", row=1, col=col)
+    fig.update_layout(
+        title={"text": f"{run.label}: gain over the prior by function ({split})", "x": 0.01}
+    )
+    return write(fig, out_dir, name, fmt)
 
 
 # --------------------------------------------------------------------------- #
@@ -225,185 +247,199 @@ def plot_by_function(run: Run, split: str, path: str) -> str | None:
 # --------------------------------------------------------------------------- #
 
 
-def _panels(df: pd.DataFrame) -> list[tuple[str, str, pd.DataFrame]]:
-    return [(lab, d, g) for (lab, d), g in df.groupby(["label", "direction"], sort=False)]
-
-
-def plot_episode_gain(df: pd.DataFrame, summary: pd.DataFrame, path: str) -> str | None:
-    """Per function: every episode's AOCC gain over the prior (dots) and the
-    mean with its 95% CI (bar)."""
+def plot_episode_gain(df: pd.DataFrame, summary: pd.DataFrame, out_dir: str, name: str,
+                      fmt: str = "png"):  # fmt: skip
+    """Per function: every episode's AOCC gain over the prior (dots) and the mean with
+    its 95% CI (bar), coloured when the CI excludes zero. The overall rows are one per
+    problem set: all BBOB functions, and the MA-BBOB mixtures."""
     if df.empty or "aocc_diff" not in df:
         return None
-    panels = _panels(df)
+    panels = _panels(df, by_set=False)
     n_fn = df["function"].nunique() + 1
-    fig, axes = plt.subplots(1, len(panels), figsize=(4.6 * len(panels), 0.34 * n_fn + 1.4),
-                             squeeze=False, sharey=True)
+    fig = figure(1, len(panels), _panel_titles(panels), 460 * len(panels) + 60,
+                 _heatmap_height(n_fn), shared_yaxes=True)  # fmt: skip
     rng = np.random.default_rng(0)
-    for ax, (label, direction, g) in zip(axes[0], panels, strict=True):
+    for col, (label, direction, g) in enumerate(panels, start=1):
         s = summary[(summary["label"] == label) & (summary["direction"] == direction)]
-        order = [f for f in s["function"] if f != "all"] + ["all"]
+        s = s.assign(function=s["function"].where(s["function"] != "all", s["set"].map(SET_ROWS)))
+        order = list(s["function"])  # functions, then one row per set
         ypos = {f: len(order) - 1 - i for i, f in enumerate(order)}  # first on top
-        for fn, gg in g.groupby("function"):
-            y = ypos[fn] + rng.uniform(-0.18, 0.18, len(gg))
-            ax.scatter(gg["aocc_diff"], y, s=9, color=TEXT_2, alpha=0.35, linewidths=0)
-        for _, row in s.iterrows():
-            y = ypos[row["function"]]
-            ci = row["ci95"]
-            mean = row["reward_relative"]
-            if np.isnan(ci):  # one problem: no CI, so never colored as significant
-                ci, c = 0.0, TEXT_2
+        y = g["function"].replace("mix", MA_BBOB).map(ypos) + rng.uniform(-0.18, 0.18, len(g))
+        fig.add_trace(
+            go.Scatter(
+                x=g["aocc_diff"], y=y, mode="markers", showlegend=False,
+                marker={"color": rgba(INK_SECONDARY, 0.35), "size": 5},
+                customdata=g["problem_id"], hovertemplate="%{customdata}: %{x:+.4f}<extra></extra>",
+            ),
+            row=1, col=col,
+        )  # fmt: skip
+        for row in s.itertuples(index=False):
+            ci, mean = row.ci95, row.reward_relative
+            if np.isnan(ci):  # one problem: no CI, so never coloured as significant
+                ci, c = 0.0, INK_SECONDARY
             else:
-                c = GOOD if mean - ci > 0 else BAD if mean + ci < 0 else TEXT_2
-            ax.errorbar(row["reward_relative"], y, xerr=ci, fmt="o", color=c, markersize=5,
-                        elinewidth=2, capsize=0, markeredgecolor=SURFACE, markeredgewidth=1)
-        ax.axvline(0.0, color=TEXT_2, linewidth=0.8, linestyle="--")
-        ax.axhline(0.5, color=GRID, linewidth=1.0)
-        ax.set_yticks([ypos[f] for f in order], order)
-        ax.grid(axis="y", visible=False)
-        ax.set_xlabel("AOCC translated - prior")
-        ax.set_title(f"{label}: {direction.replace('_to_', ' → ')}")
-    fig.text(0.01, -0.02, "dots: episodes; marker and bar: mean and 95% CI "
-             "(blue / red: CI entirely above / below zero, gray: includes zero)",
-             color=TEXT_2, fontsize=8)
-    return _finish(fig, path)
+                c = GOOD if mean - ci > 0 else BAD if mean + ci < 0 else INK_SECONDARY
+            fig.add_trace(
+                go.Scatter(
+                    x=[mean], y=[ypos[row.function]], mode="markers", showlegend=False,
+                    error_x={"type": "data", "array": [ci], "color": c, "thickness": 2, "width": 0},
+                    marker={"color": c, "size": 9, "line": {"color": SURFACE, "width": 1}},
+                    hovertemplate=f"{row.function}: %{{x:+.4f}} ± {ci:.4f}<extra></extra>",
+                ),
+                row=1, col=col,
+            )  # fmt: skip
+        fig.add_vline(x=0.0, line={"color": INK_SECONDARY, "width": 1, "dash": "dash"},
+                      row=1, col=col)  # fmt: skip
+        fig.update_xaxes(title_text="AOCC translated - prior", row=1, col=col)
+        fig.update_yaxes(tickvals=list(ypos.values()), ticktext=list(ypos), zeroline=False,
+                         row=1, col=col)  # fmt: skip
+    _note(fig, "dots: episodes; marker and bar: mean and 95% CI (blue / red: CI entirely "
+          "above / below zero, gray: includes zero)")  # fmt: skip
+    return write(fig, out_dir, name, fmt)
 
 
-def plot_episode_outcomes(df: pd.DataFrame, path: str) -> str | None:
-    """Win / tie / loss shares of the translated hand-off against each
-    baseline hand-off, by AOCC."""
-    baselines = [
-        b
-        for b in ("prior", "population", "cold", "source_only", "target_only")
-        if f"aocc_{b}" in df
-    ]
+def plot_episode_outcomes(df: pd.DataFrame, out_dir: str, name: str, fmt: str = "png"):
+    """Win / tie / loss shares of the translated hand-off against each baseline run,
+    by AOCC."""
+    baselines = [b for b in RUNS[1:] if f"aocc_{b}" in df]
     if df.empty or "aocc_translated" not in df or not baselines:
         return None
     panels = _panels(df)
-    fig, axes = plt.subplots(1, len(panels), figsize=(4.6 * len(panels), 0.55 * len(baselines)
-                             + 1.3), squeeze=False, sharey=True)
-    for ax, (label, direction, g) in zip(axes[0], panels, strict=True):
-        for j, b in enumerate(baselines):
-            known = g[g[f"aocc_{b}"].notna()]  # older CSVs lack some baselines
-            if known.empty:
-                continue
-            out = outcome(known["aocc_translated"], known[f"aocc_{b}"])
-            out = out.value_counts(normalize=True)
-            left = 0.0
-            for kind, c in (("win", GOOD), ("tie", NEUTRAL), ("loss", BAD)):
-                w = float(out.get(kind, 0.0))
-                if w <= 0:
-                    continue
-                ax.barh(-j, w, left=left, color=c, height=0.6, edgecolor=SURFACE, linewidth=2)
-                if w >= 0.08:
-                    ax.text(left + w / 2, -j, f"{kind} {w:.0%}", ha="center", va="center",
-                            fontsize=8, color=SURFACE if kind != "tie" else TEXT)
-                left += w
-        ax.set_yticks([-j for j in range(len(baselines))], [f"vs {b}" for b in baselines])
-        ax.set_xlim(0, 1)
-        ax.axvline(0.5, color=TEXT_2, linewidth=0.8, linestyle="--")
-        ax.grid(False)
-        ax.set_xlabel(f"share of {len(g)} episodes")
-        ax.set_title(f"{label}: {direction.replace('_to_', ' → ')}")
-    return _finish(fig, path, "Translated hand-off vs baselines (AOCC)")
+    fig = figure(1, len(panels), _panel_titles(panels), 460 * len(panels) + 60,
+                 48 * len(baselines) + 220, shared_yaxes=True)  # fmt: skip
+    rows = [f"vs {b}" for b in baselines]
+    for col, (_, _, g) in enumerate(panels, start=1):
+        shares = {}
+        for b in baselines:
+            known = g[g[f"aocc_{b}"].notna()]
+            shares[b] = outcome(known["aocc_translated"], known[f"aocc_{b}"]).value_counts(
+                normalize=True
+            )
+        for kind, c in (("win", GOOD), ("tie", TIE), ("loss", BAD)):
+            x = [float(shares[b].get(kind, 0.0)) for b in baselines]
+            fig.add_trace(
+                go.Bar(
+                    x=x, y=rows, orientation="h", name=kind, legendgroup=kind,
+                    showlegend=col == 1,
+                    marker={"color": c, "line": {"color": SURFACE, "width": 2}},
+                    text=[f"{kind} {v:.0%}" if v >= 0.08 else "" for v in x],
+                    textposition="inside", insidetextanchor="middle", textangle=0,
+                    textfont={"color": INK_PRIMARY if kind == "tie" else SURFACE},
+                ),
+                row=1, col=col,
+            )  # fmt: skip
+        fig.add_vline(x=0.5, line={"color": INK_SECONDARY, "width": 1, "dash": "dash"},
+                      row=1, col=col)  # fmt: skip
+        fig.update_xaxes(range=[0, 1], tickformat=".0%", title_text=f"share of {len(g)} episodes",
+                         row=1, col=col)  # fmt: skip
+        fig.update_yaxes(autorange="reversed", row=1, col=col)
+    fig.update_layout(
+        barmode="stack", title={"text": "Translated hand-off vs baselines (AOCC)", "x": 0.01}
+    )
+    return write(fig, out_dir, name, fmt)
 
 
-def plot_episode_precision(df: pd.DataFrame, path: str) -> str | None:
-    """Distribution of the final log10 precision (best - optimum) per
-    hand-off; lower is better."""
-    handoffs = [
-        k
-        for k in ("translated", "prior", "population", "cold", "source_only", "target_only")
-        if f"best_{k}" in df
-    ]
-    if df.empty or not handoffs or "optimum" not in df or not np.isfinite(df["optimum"]).any():
+def plot_episode_precision(df: pd.DataFrame, out_dir: str, name: str, fmt: str = "png"):
+    """Distribution of the final log10 precision (best - optimum) per run; lower is
+    better."""
+    runs = [k for k in RUNS if f"best_{k}" in df]
+    if df.empty or not runs or "optimum" not in df or not np.isfinite(df["optimum"]).any():
         return None
     panels = _panels(df)
-    fig, axes = plt.subplots(1, len(panels), figsize=(4.6 * len(panels), 3.2), squeeze=False,
-                             sharey=True)
-    for ax, (label, direction, g) in zip(axes[0], panels, strict=True):
+    fig = figure(1, len(panels), _panel_titles(panels), 460 * len(panels) + 60, 420,
+                 shared_yaxes=True)  # fmt: skip
+    for col, (_, _, g) in enumerate(panels, start=1):
         g = g[np.isfinite(g["optimum"])]
-        data = [
-            np.log10(np.maximum(g[f"best_{k}"] - g["optimum"], 1e-8)).dropna() for k in handoffs
-        ]
-        bp = ax.boxplot(data, patch_artist=True, widths=0.55, showfliers=False,
-                        medianprops={"color": TEXT, "linewidth": 1.5})
-        for i, patch in enumerate(bp["boxes"]):
-            patch.set_facecolor(color(i))
-            patch.set_alpha(0.35)
-            patch.set_edgecolor(color(i))
-        for i, d in enumerate(data):
-            ax.scatter(np.full(len(d), i + 1) + np.random.default_rng(i).uniform(-0.15, 0.15,
-                       len(d)), d, s=6, color=color(i), alpha=0.5, linewidths=0)
-        ax.set_xticks(range(1, len(handoffs) + 1), [k.replace("_", "\n") for k in handoffs])
-        ax.set_ylabel("log10(best - optimum), floor -8")
-        ax.grid(axis="x", visible=False)
-        ax.set_title(f"{label}: {direction.replace('_to_', ' → ')}")
-    return _finish(fig, path, "Final precision by hand-off (lower is better)")
+        for i, k in enumerate(runs):
+            c = COLORS.get(k, series_color(i))
+            fig.add_trace(
+                go.Box(
+                    y=np.log10(np.maximum(g[f"best_{k}"] - g["optimum"], 1e-8)), name=k,
+                    showlegend=False, boxpoints="all", jitter=0.4, pointpos=0,
+                    marker={"color": rgba(c, 0.55), "size": 4},
+                    line={"color": c}, fillcolor=rgba(c, 0.25),
+                ),
+                row=1, col=col,
+            )  # fmt: skip
+    fig.update_yaxes(title_text="log10(best - optimum), floor -8", row=1, col=1)
+    fig.update_layout(title={"text": "Final precision by run (lower is better)", "x": 0.01})
+    return write(fig, out_dir, name, fmt)
 
 
-def plot_ert(summary: pd.DataFrame, path: str) -> str | None:
-    """ERT (FEs per dimension) and success rate against the precision target,
-    over all episodes (``ert_summary``): each hand-off, and each optimizer alone (dashed)."""
+def plot_ert(summary: pd.DataFrame, out_dir: str, name: str, fmt: str = "png"):
+    """ERT (FEs per dimension) and success rate against the precision target, over all
+    episodes (``ert_summary``): each hand-off, and each optimizer alone (dashed)."""
     if summary.empty:
         return None
     panels = _panels(summary)
-    names = ("translated", "prior", "population", "cold", "source_only", "target_only")
-    runs = [k for k in names if f"ert_{k}" in summary]
-    fig, axes = plt.subplots(2, len(panels), figsize=(4.6 * len(panels), 5.4), squeeze=False,
-                             sharex=True, sharey="row")
+    runs = [k for k in RUNS if f"ert_{k}" in summary]
+    titles = _panel_titles(panels) + [""] * len(panels)
+    fig = figure(2, len(panels), titles, 460 * len(panels) + 60, 600,
+                 shared_xaxes=True, shared_yaxes=True, vertical_spacing=0.08)  # fmt: skip
     targets = sorted(summary["target"].unique(), reverse=True)
-    for (top, bottom), (label, direction, g) in zip(axes.T, panels, strict=True):
+    ticks = [f"{t:.0e}" for t in targets]
+    for col, (_, _, g) in enumerate(panels, start=1):
         g = g.set_index("target").reindex(targets)
-        x = np.arange(len(targets))
         for i, k in enumerate(runs):
-            style = {"color": color(i), "marker": "o", "markersize": 4,
-                     "linestyle": "--" if k.endswith("_only") else "-"}
-            y = g[f"ert_{k}"].replace(np.inf, np.nan)  # never reached: no point
-            top.plot(x, y, label=k, **style)
-            bottom.plot(x, g[f"success_{k}"], **style)
-        top.set_yscale("log")
-        top.set_title(f"{label}: {direction.replace('_to_', ' → ')}")
-        bottom.set_ylim(-0.03, 1.03)
-        bottom.set_xticks(x, [f"{t:.0e}" for t in targets])
-        bottom.set_xlabel("precision target")
-    axes[0][0].set_ylabel("ERT (FEs / dimension)")
-    axes[1][0].set_ylabel("success rate")
-    axes[0][0].legend(loc="best")
-    return _finish(fig, path, "Expected running time (lower is better; dashed: no switch)")
+            style = {
+                "color": COLORS.get(k, series_color(i)),
+                "dash": "dash" if k.endswith("_only") else "solid",
+                "width": 2,
+            }
+            ert = g[f"ert_{k}"].replace(np.inf, np.nan)  # never reached: no point
+            for row, y in ((1, ert), (2, g[f"success_{k}"])):
+                fig.add_trace(
+                    go.Scatter(x=ticks, y=y, mode="lines+markers", name=k, legendgroup=k,
+                               showlegend=(row, col) == (1, 1), line=style),
+                    row=row, col=col,
+                )  # fmt: skip
+        fig.update_yaxes(type="log", row=1, col=col)
+        fig.update_yaxes(range=[-0.03, 1.03], row=2, col=col)
+        fig.update_xaxes(title_text="precision target", row=2, col=col)
+    fig.update_yaxes(title_text="ERT (FEs / dimension)", row=1, col=1)
+    fig.update_yaxes(title_text="success rate", row=2, col=1)
+    fig.update_layout(
+        title={"text": "Expected running time (lower is better; dashed: no switch)", "x": 0.01}
+    )
+    return write(fig, out_dir, name, fmt)
 
 
-def plot_ert_by_function(table: pd.DataFrame, path: str) -> str | None:
-    """Heatmap, function x target, of the ERT speedup over the prior
-    (``ert_table`` by function). Blue = translated is faster."""
+def plot_ert_by_function(table: pd.DataFrame, out_dir: str, name: str, fmt: str = "png"):
+    """Heatmap, function x target, of the ERT speedup over the prior (``ert_table`` by
+    function). Blue = translated is faster."""
     if table.empty:
         return None
-    panels = _panels(table)
+    panels = _panels(table, by_set=False)
     targets = sorted(table["target"].unique(), reverse=True)
     n_fn = table["function"].nunique()
-    fig, axes = plt.subplots(1, len(panels), figsize=(5.4 * len(panels), 0.32 * n_fn + 1.9),
-                             squeeze=False, layout="constrained")
-    for ax, (label, direction, g) in zip(axes[0], panels, strict=True):
+    fig = figure(1, len(panels), _panel_titles(panels), 520 * len(panels) + 80,
+                 _heatmap_height(n_fn))  # fmt: skip
+    for col, (_, _, g) in enumerate(panels, start=1):
         t = g.pivot(index="function", columns="target", values="speedup_vs_prior")
         t = t.reindex(columns=targets).sort_index()
+        v = t.to_numpy(float)
         with np.errstate(divide="ignore"):
-            z = np.log2(t.to_numpy(float))  # only one succeeded: +-inf, at the scale's ends
-        im = ax.imshow(np.clip(z, -2, 2), aspect="auto", cmap=DIVERGING,
-                       norm=TwoSlopeNorm(0.0, -2, 2), interpolation="nearest")
-        for (i, j), v in np.ndenumerate(t.to_numpy(float)):
-            if np.isnan(v):
-                continue
-            text = "only T" if np.isinf(v) else "only P" if v == 0 else f"{v:.2f}"
-            ax.text(j, i, text, ha="center", va="center", fontsize=7,
-                    color=SURFACE if abs(z[i, j]) > 1.2 else TEXT)
-        ax.set_yticks(range(len(t.index)), t.index)
-        ax.set_xticks(range(len(targets)), [f"{x:.0e}" for x in targets])
-        ax.set_xlabel("precision target (T / P: only translated / prior reached it)")
-        ax.grid(False)
-        ax.set_title(f"{label}: {direction.replace('_to_', ' → ')}")
-    cb = fig.colorbar(im, ax=axes[0].tolist(), shrink=0.9, ticks=[-2, -1, 0, 1, 2])
-    cb.ax.set_yticklabels(["≤1/4", "1/2", "1", "2", "≥4"])
-    cb.set_label("ERT prior / translated (blue: translated faster)")
-    cb.outline.set_visible(False)
-    fig.savefig(path, bbox_inches=None)
-    plt.close(fig)
-    return path
+            z = np.clip(np.log2(v), -2, 2)  # only one succeeded: +-inf, at the scale's ends
+        text = np.where(
+            np.isnan(v), "", np.where(np.isinf(v), "only T", np.where(v == 0, "only P", ""))
+        )
+        text = np.where(text == "", np.char.mod("%.2f", np.nan_to_num(v)), text)
+        text = np.where(np.isnan(v), "", text)
+        fig.add_trace(
+            go.Heatmap(
+                z=z, x=[f"{x:.0e}" for x in targets], y=list(t.index), text=text,
+                texttemplate="%{text}", colorscale=DIVERGING, zmid=0.0, zmin=-2, zmax=2,
+                showscale=col == len(panels),
+                colorbar={"title": {"text": "ERT prior /<br>translated"},
+                          "tickvals": [-2, -1, 0, 1, 2],
+                          "ticktext": ["≤1/4", "1/2", "1", "2", "≥4"]},
+                hovertemplate="%{y}, target %{x}: %{text}<extra></extra>",
+            ),
+            row=1, col=col,
+        )  # fmt: skip
+        fig.update_xaxes(
+            title_text="precision target (T / P: only translated / prior reached it)",
+            type="category", row=1, col=col,
+        )  # fmt: skip
+        fig.update_yaxes(autorange="reversed", row=1, col=col)
+    return write(fig, out_dir, name, fmt)

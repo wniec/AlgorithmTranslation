@@ -70,6 +70,8 @@ def update(
                 mean_entropy += float(ent.detach())
             torch.nn.utils.clip_grad_norm_(policy.parameters(), cfg.max_grad_norm)
             opt.step()
+            with torch.no_grad():  # the base log-stds stay under the ceiling, if any
+                policy.log_std.clamp_(max=policy.log_std_max)
             steps += 1
         kl, clip_frac = _divergence(policy, groups, cfg)
         out[f"approx_kl/epoch{epoch}"] = kl

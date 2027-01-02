@@ -50,7 +50,7 @@ def _state(algo):
             "ams_shift": torch.randn(B, D, generator=g),
             "c_mult": torch.rand(B, generator=g) + 0.5,
         },
-        "PSO": {"velocity": torch.randn(B, N, D, generator=g), "pbest_x": pos.clone()},
+        "SPSO": {"velocity": torch.randn(B, N, D, generator=g), "pbest_x": pos.clone()},
         "UMDA": {
             "mean": torch.randn(B, D, generator=g),
             "std": torch.rand(B, D, generator=g) + 0.1,
@@ -60,7 +60,7 @@ def _state(algo):
 
 
 def _ctx(s):
-    return NormContext.from_shared(s.positions, s.values)
+    return NormContext.from_state(s)
 
 
 def _effective_cov(s):
@@ -75,19 +75,19 @@ def _effective_cov(s):
 
 def test_covariance_roles():
     assert has_covariance("CMAES") and has_covariance("AMALGAM")
-    for algo in ("PSO", "SPSO", "MADDE", "BOBYQA", "UMDA", "LBFGS"):
+    for algo in ("SPSO", "MADDE", "UMDA"):
         assert not has_covariance(algo)
     assert get_spec("CMAES").with_role(Role.COVARIANCE).name == "sigma_cov"
     assert get_spec("AMALGAM").with_role(Role.COV_SCALE).name == "c_mult"
     assert get_spec("CMAES").with_role(Role.COV_SCALE) is None
     assert has_diagonal_std("UMDA") and get_spec("UMDA").with_role(Role.STD).name == "std"
-    for algo in ("PSO", "CMAES", "AMALGAM", "MADDE", "BOBYQA", "LBFGS"):
+    for algo in ("SPSO", "CMAES", "AMALGAM", "MADDE"):
         assert not has_diagonal_std(algo)
 
 
 @pytest.mark.parametrize(
     "source,target",
-    [("PSO", "CMAES"), ("UMDA", "AMALGAM"), ("CMAES", "UMDA"), ("CMAES", "BOBYQA")],
+    [("SPSO", "CMAES"), ("UMDA", "AMALGAM"), ("CMAES", "UMDA"), ("CMAES", "MADDE")],
 )
 def test_no_source_distribution_unless_both_have_a_covariance(source, target):
     assert source_distribution(_state(source), target) is None
@@ -95,7 +95,7 @@ def test_no_source_distribution_unless_both_have_a_covariance(source, target):
 
 @pytest.mark.parametrize(
     "source,target",
-    [("PSO", "UMDA"), ("UMDA", "UMDA"), ("CMAES", "AMALGAM"), ("CMAES", "BOBYQA")],
+    [("SPSO", "UMDA"), ("UMDA", "UMDA"), ("CMAES", "AMALGAM"), ("CMAES", "MADDE")],
 )
 def test_no_source_marginals_unless_a_diagonal_target_and_a_covariance_source(source, target):
     assert source_marginals(_state(source), target) is None
@@ -136,7 +136,7 @@ def test_umda_prior_is_the_source_marginals(source):
 
 
 def test_umda_from_a_source_without_covariance_keeps_the_point_estimate():
-    s = _state("PSO")
+    s = _state("SPSO")
     got = computed_specific("UMDA", s, _ctx(s))
     mean, std = umda_estimate(s)
     torch.testing.assert_close(got["mean"], mean)
@@ -144,7 +144,7 @@ def test_umda_from_a_source_without_covariance_keeps_the_point_estimate():
 
 
 def test_sources_without_covariance_keep_the_point_estimate():
-    s = _state("PSO")
+    s = _state("SPSO")
     got = computed_specific("CMAES", s, _ctx(s))
     mean, cov = prior_distribution(s)
     torch.testing.assert_close(got["mean"], mean)

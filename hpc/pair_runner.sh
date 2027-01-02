@@ -7,13 +7,12 @@
 # Checkpoints go to models/sweeps/pairs/ (the pairs sweep; hpc/sweeps/pairs.sh runs
 # all of them) unless MODEL_DIR is set, as hpc/sweeps/ scripts do for theirs.
 #
-# Cross-validation (default, as in hpc/sweeps/MADDE_CMAES_grid.sh): the job array is a
+# Cross-validation (default, as in hpc/sweeps/MADDE_CMAES_ablations.sh): the job array is a
 # CV_FOLDS-fold (default 3) cross-validation over BBOB functions, task s training
-# on fold (s-1) mod CV_FOLDS of `--split cv` (hpc/train.slurm), so --array=1-3
+# on fold (s-1) mod CV_FOLDS of the function cross-validation (hpc/train.slurm), so --array=1-3
 # (the default when no --array is given) holds out every function once. The
 # evaluation reads each model's held-out fold from its checkpoint.
 # SEEDS_PER_FOLD=n trains n seeds on every fold (--array=1-<CV_FOLDS*n>; hpc/cv_array.sh).
-# CV_FOLDS=0 goes back to the fixed split (--split easy) with plain seeds.
 
 export MODEL_DIR="${MODEL_DIR:-models/sweeps/pairs}"
 export CV_FOLDS="${CV_FOLDS:-3}"

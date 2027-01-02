@@ -95,7 +95,6 @@ class AMALGAM(SubOptimizer):
         self.alpha_ams = 0.5 * self.tau * N / (N - 1)
         self.n_ams = int(math.floor(self.alpha_ams * (N - 1)))
         self.nis_max = 25 + n
-        self._n_generations = 0
 
     # ------------------------------------------------------------------ #
 
@@ -219,28 +218,14 @@ class AMALGAM(SubOptimizer):
 
     # ------------------------------------------------------------------ #
 
-    def set_data(
-        self,
-        x=None,
-        y=None,
-        best_x=None,
-        best_y=None,
-        mean=None,
-        cov=None,
-        ams_shift=None,
-        c_mult=None,
-        nis=0,
-        **kwargs,
-    ):
+    def _load_warm_start(
+        self, x, y, *, mean=None, cov=None, ams_shift=None, c_mult=None, nis=0, **fields
+    ) -> dict:
         n = self.ndim_problem
-
-        def _arr(v, shape):
-            return None if v is None or np.asarray(v).shape != shape else np.asarray(v, float)
-
-        self._warm_start = {
-            "mean": _arr(mean, (n,)),
-            "cov": _arr(cov, (n, n)),
-            "ams_shift": _arr(ams_shift, (n,)),
+        ws = {
+            "mean": self._valid(mean, n),
+            "cov": self._valid(cov, n, n),
+            "ams_shift": self._valid(ams_shift, n),
             "c_mult": None if c_mult is None else float(c_mult),
             "nis": int(nis),
             "x": None,
@@ -249,17 +234,6 @@ class AMALGAM(SubOptimizer):
         # Every handed-over point is kept, so a population-only hand-off
         # estimates from exactly the points the computed prior sees.
         if x is not None and y is not None and len(x) > 0:
-            self._warm_start["x"] = np.asarray(x, float)
-            self._warm_start["y"] = np.asarray(y, float).reshape(-1)
-        if best_x is not None:
-            self.best_so_far_x = np.copy(best_x)
-        if best_y is not None:
-            self.best_so_far_y = float(best_y)
-
-    def get_data(self) -> dict:
-        return dict(self._warm_start)
-
-    def _collect(self, fitness):
-        result = super()._collect(fitness)
-        result["_n_generations"] = self._n_generations
-        return result
+            ws["x"] = np.asarray(x, float)
+            ws["y"] = np.asarray(y, float).reshape(-1)
+        return ws

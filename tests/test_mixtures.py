@@ -16,8 +16,9 @@ from algorithm_translation.cli.scenario import (
 )
 from algorithm_translation.models.prior import prior_native
 from algorithm_translation.rl.env import TranslationEnv
+from algorithm_translation.rl.episode import EpisodeConfig
 from algorithm_translation.suite import IOHSuite, problem_dim
-from algorithm_translation.suite.bbob_splits import split_functions
+from algorithm_translation.suite.bbob_splits import ALL_FUNCTIONS, cv_folds
 from algorithm_translation.suite.mixtures import (
     add_mixtures,
     is_mixture,
@@ -35,9 +36,10 @@ def _train_args(*argv):
     return p.parse_args(list(argv))
 
 
-def test_lopo_mixtures_stay_on_their_side_of_the_split():
+def test_mixtures_stay_on_their_side_of_the_split():
     args = _train_args("--dims", "5", "10", "--mixture-fraction", "0.5")
-    for ids, own in zip(problem_sets(args), split_functions("easy"), strict=True):
+    held_out = cv_folds()[0]
+    for ids, own in zip(problem_sets(args), (ALL_FUNCTIONS - held_out, held_out), strict=True):
         mixtures = [i for i in ids if is_mixture(i)]
         assert len(mixtures) == len(ids) / 2
         for pid in mixtures:
@@ -48,15 +50,9 @@ def test_lopo_mixtures_stay_on_their_side_of_the_split():
             assert {i + 1 for i in np.flatnonzero(w)} == set(fids)
 
 
-def test_loio_shares_no_mixture():
-    # Two functions: every mixture has the same components on both sides.
-    train, test = problem_sets(
-        _train_args(
-            "--scenario", "loio", "--dims", "5", "--functions", "4", "10",
-            "--mixture-fraction", "0.9",
-        )
-    )
-    assert sum(map(is_mixture, train)) == 180 and sum(map(is_mixture, test)) == 90
+def test_train_and_test_share_no_problem():
+    train, test = problem_sets(_train_args("--dims", "5", "--mixture-fraction", "0.9"))
+    assert sum(map(is_mixture, train)) == 9 * 16 * 15 and sum(map(is_mixture, test)) == 9 * 8 * 15
     assert not set(train) & set(test)
 
 
@@ -117,15 +113,46 @@ def test_eval_follows_the_checkpoint():
     p = argparse.ArgumentParser()
     add_scenario_args(p, for_eval=True)
     assert resolve_test_ids(p.parse_args([]), record) == test
-    # The same split rebuilt from the flags is augmented the same way.
-    assert resolve_test_ids(p.parse_args(["--scenario", "lopo", "-d", "2"]), record) == test
     # A checkpoint from before the test side was augmented keeps its stored test set.
     old = {**record, "test_ids": split_from_args(args)[1]}
     assert resolve_test_ids(p.parse_args([]), old) == old["test_ids"]
-    # One trained on warped values (the removed --rubber-ruler) is refused.
-    warped = {**record, "train_ids": [f"rr00001__{i}" for i in train]}
-    with pytest.raises(SystemExit, match="rubber-ruler"):
-        resolve_test_ids(p.parse_args([]), warped)
+
+
+def test_test_mixture_fraction_gives_models_the_same_held_out_problems():
+    # A model trained on BBOB alone and one trained with mixtures, on the same fold.
+    records = {}
+    for frac in ("0", "0.9"):
+        args = _train_args("--dims", "2", "5", "--mixture-fraction", frac)
+        args.switch_cdb = 8.0
+        records[frac] = split_record(args, *problem_sets(args))
+    p = argparse.ArgumentParser()
+    add_scenario_args(p, for_eval=True)
+    # By default each is scored on its own held-out set ...
+    assert resolve_test_ids(p.parse_args([]), records["0"]) != records["0.9"]["test_ids"]
+    # ... and with the option on the same one: the mixtures training would have drawn.
+    same = p.parse_args(["--test-mixture-fraction", "0.9"])
+    assert resolve_test_ids(same, records["0"]) == records["0.9"]["test_ids"]
+    assert resolve_test_ids(same, records["0.9"]) == records["0.9"]["test_ids"]
+    only_bbob = p.parse_args(["--test-mixture-fraction", "0"])
+    assert resolve_test_ids(only_bbob, records["0.9"]) == records["0"]["test_ids"]
+
+
+def test_test_dims_gives_models_trained_on_fewer_dims_the_same_held_out_problems():
+    records = {}
+    for dims in (["2", "3"], ["2", "3", "5"]):
+        args = _train_args("--dims", *dims, "--mixture-fraction", "0.9")
+        args.switch_cdb = 8.0
+        records[len(dims)] = split_record(args, *problem_sets(args))
+    p = argparse.ArgumentParser()
+    add_scenario_args(p, for_eval=True)
+    small, full = records[2], records[3]
+    assert resolve_test_ids(p.parse_args([]), small) != full["test_ids"]
+    # At the larger model's dims, D=5 included, the smaller one gets exactly its problems.
+    same = p.parse_args(["--test-dims", "2", "3", "5", "--test-mixture-fraction", "0.9"])
+    assert resolve_test_ids(same, small) == full["test_ids"]
+    assert resolve_test_ids(same, full) == full["test_ids"]
+    # The mixture fraction defaults to the checkpoint's.
+    assert resolve_test_ids(p.parse_args(["--test-dims", "2", "3", "5"]), small) == full["test_ids"]
 
 
 def test_bad_mixture_ids_are_rejected():
@@ -146,8 +173,7 @@ def test_env_scores_a_handoff_on_a_mixture():
         "CMAES",
         [pid],
         IOHSuite(),
-        fe_multiplier=300,
-        reward_mode="absolute",
+        EpisodeConfig(fe_multiplier=300, reward_mode="absolute"),
         seed=0,
     )
     obs = env.reset()

@@ -10,7 +10,6 @@ import numpy as np
 ALL_DIMS = [2, 3, 5, 10, 20, 40]
 ALL_FUNCTIONS = set(range(1, 25))
 INSTANCE_IDS = [1, 2, 3, 4, 5, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80]
-EASY_TRAIN_FUNCTIONS = {4, *range(6, 15), 18, 19, 20, 22, 23, 24}
 # The five BBOB function groups: separable; low/moderate conditioning; high
 # conditioning, unimodal; multimodal with adequate global structure; multimodal
 # with weak global structure. Cross-validation folds are stratified by them.
@@ -34,12 +33,8 @@ def build_problem_ids(
 
 
 # --------------------------------------------------------------------------- #
-# Generalization scenarios                                                    #
+# The train/test split: cross-validation over BBOB functions                   #
 # --------------------------------------------------------------------------- #
-
-SCENARIOS = ("lopo", "loio")
-# loio default: ~2/3 of the instances for training, the rest held out.
-DEFAULT_TRAIN_INSTANCES = [1, 2, 3, 4, 5, 71, 72, 73, 74, 75]
 
 
 def cv_folds(n_folds: int = 3, seed: int = 0) -> list[set[int]]:
@@ -54,85 +49,18 @@ def cv_folds(n_folds: int = 3, seed: int = 0) -> list[set[int]]:
     return [set(order[k::n_folds]) for k in range(n_folds)]
 
 
-def split_functions(
-    split: str, seed: int = 0, fold: int = 0, n_folds: int = 3
-) -> tuple[set[int], set[int]]:
-    """Partition the 24 BBOB functions into disjoint (train, test) sets.
-
-    ``easy``: train on EASY_TRAIN_FUNCTIONS, test on the rest; ``hard``: the
-    inverse; ``random``: a seeded 2/3 - 1/3 random partition; ``cv``: test on
-    fold ``fold`` of ``cv_folds(n_folds, seed)``, train on the other folds, so
-    across the folds every function is held out exactly once.
-    """
-    if split == "cv":
-        if not 0 <= fold < n_folds:
-            raise ValueError(f"fold must be in 0..{n_folds - 1}, got {fold}")
-        test = cv_folds(n_folds, seed)[fold]
-        return ALL_FUNCTIONS - test, test
-    if split == "easy":
-        return set(EASY_TRAIN_FUNCTIONS), ALL_FUNCTIONS - EASY_TRAIN_FUNCTIONS
-    if split == "hard":
-        return ALL_FUNCTIONS - EASY_TRAIN_FUNCTIONS, set(EASY_TRAIN_FUNCTIONS)
-    if split == "random":
-        funcs = sorted(ALL_FUNCTIONS)
-        np.random.default_rng(seed).shuffle(funcs)
-        cut = 2 * len(funcs) // 3
-        return set(funcs[:cut]), set(funcs[cut:])
-    raise ValueError(f"unknown function split {split!r}")
-
-
-def scenario_split(
-    scenario: str,
-    dims: list[int],
-    *,
-    split: str = "easy",
-    functions: list[int] | set[int] | None = None,
-    train_instances: list[int] | None = None,
-    test_instances: list[int] | None = None,
-    seed: int = 0,
-    fold: int = 0,
-    n_folds: int = 3,
+def cv_split(
+    dims: list[int], *, fold: int = 0, n_folds: int = 3, seed: int = 0
 ) -> tuple[list[str], list[str]]:
-    """Return disjoint (train_ids, test_ids) for a generalization scenario.
-
-    * ``lopo`` (leave-some-problems-out): the BBOB *functions* are partitioned by
-      ``split`` (easy/hard/random, or fold ``fold`` of ``n_folds`` for cv);
-      test problems are functions never seen in
-      training. Instances play no role in the split: both sides use every
-      BBOB instance unless ``train_instances`` / ``test_instances`` restrict
-      them (``test_instances`` defaults to ``train_instances``).
-    * ``loio`` (leave-some-instances-out): train and test use the same
-      ``functions`` (default: all 24) but disjoint *instances*: by default
-      training on ``DEFAULT_TRAIN_INSTANCES`` (10 of 15) and testing on every
-      BBOB instance not trained on.
-
-    Raises if the two sets would share a problem ID.
-    """
-    if scenario == "lopo":
-        train_inst = list(train_instances or INSTANCE_IDS)
-        train_f, test_f = split_functions(split, seed, fold, n_folds)
-        if functions is not None:  # optional restriction of the pool
-            train_f &= set(functions)
-            test_f &= set(functions)
-        test_inst = list(test_instances or train_inst)
-    elif scenario == "loio":
-        train_inst = list(train_instances or DEFAULT_TRAIN_INSTANCES)
-        train_f = test_f = set(functions) if functions else set(ALL_FUNCTIONS)
-        test_inst = list(test_instances or [i for i in INSTANCE_IDS if i not in train_inst])
-        if set(train_inst) & set(test_inst):
-            raise ValueError(
-                f"loio: train instances {train_inst} and test instances {test_inst} overlap"
-            )
-    else:
-        raise ValueError(f"unknown scenario {scenario!r}; expected one of {SCENARIOS}")
-
-    train_ids = build_problem_ids(train_f, dims, train_inst)
-    test_ids = build_problem_ids(test_f, dims, test_inst)
-    overlap = set(train_ids) & set(test_ids)
-    if overlap:
-        raise ValueError(f"{scenario}: train/test overlap on {sorted(overlap)[:5]}...")
-    if not train_ids or not test_ids:
-        raise ValueError(
-            f"{scenario}: empty train ({len(train_ids)}) or test ({len(test_ids)}) problem set"
-        )
+    """Disjoint ``(train_ids, test_ids)``: the BBOB *functions* of fold ``fold`` of
+    ``cv_folds(n_folds, seed)`` are held out, the other folds' functions are trained
+    on, so across the folds every function is held out exactly once and never seen in
+    training. Both sides use every BBOB instance and all of ``dims``: the split is by
+    function only."""
+    if not 0 <= fold < n_folds:
+        raise ValueError(f"fold must be in 0..{n_folds - 1}, got {fold}")
+    test_f = cv_folds(n_folds, seed)[fold]
+    train_ids = build_problem_ids(ALL_FUNCTIONS - test_f, dims)
+    test_ids = build_problem_ids(test_f, dims)
+    assert not set(train_ids) & set(test_ids)
     return train_ids, test_ids

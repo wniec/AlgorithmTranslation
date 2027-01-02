@@ -62,3 +62,37 @@ def test_theoretical_switch_distribution_matches_the_sampler():
         ks = np.abs(sp.position_cdf(w, omega) - np.arange(1, len(w) + 1) / len(w)).max()
         assert ks < 0.03, (omega, dim, ks)
         assert np.isclose(np.median(t), sp.switch_quantile(0.5, omega, lo, hi), rtol=0.06)
+
+
+def test_plots_the_switch_points_of_evaluated_episodes(tmp_path):
+    """The figure shows the episodes' own switch points, with the theory of the omega
+    their checkpoint was trained with."""
+    import pandas as pd
+    import torch
+
+    from algorithm_translation.analysis import plot_switch_points as sp
+    from algorithm_translation.checkpoint import make_checkpoint
+    from algorithm_translation.rl.episode import EpisodeConfig
+    from algorithm_translation.rl.policy import TranslationPolicy
+
+    model = str(tmp_path / "m.pt")
+    policy = TranslationPolicy("SPSO", "CMAES", hidden=16, n_layers=1)
+    split = {"train_ids": [], "test_ids": []}
+    torch.save(
+        make_checkpoint(policy, split, EpisodeConfig(fe_multiplier=200, switch_cdb=4.0)), model
+    )
+    frac = np.random.default_rng(0).uniform(0.2, 0.9, 40)  # above t_min / T
+    csv = tmp_path / "e.csv"
+    pd.DataFrame({"model": model, "dim": [2] * 20 + [5] * 20, "switch_frac": frac}).to_csv(csv)
+
+    df = sp.load([str(csv)])
+    assert set(df["omega"]) == {4.0} and set(df["fe_multiplier"]) == {200}
+    fig = sp.plot(df, bins=10)
+    measured = [t for t in fig.data if "episodes" in t.name]
+    assert len(measured) == 2 and all("ω = 4" in t.name for t in measured)
+    # Density per decade: integrates to the share of episodes, here all of them.
+    for t in measured:
+        edges_per_bin = np.diff(np.log10(t.x)).mean()
+        assert np.isclose((np.asarray(t.y) * edges_per_bin).sum(), 1.0, rtol=0.15)
+    sp.main([str(csv), "--out", str(tmp_path / "sp.html")])
+    assert (tmp_path / "sp.html").exists()

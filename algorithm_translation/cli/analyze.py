@@ -15,7 +15,8 @@ Inputs (any mix; several runs are overlaid in the same figures):
 * ``--eval``: a CSV from ``uv run eval ... --save results/x.csv``: one row
   per held-out episode.
 
-Writes to ``--out-dir`` (default ``analysis/out``):
+Writes to ``--out-dir`` (default ``analysis/out``) every figure as interactive HTML
+and, when kaleido can render it (``uv run plotly_get_chrome`` once), as ``--format``:
 
 * ``training.png``: reward, group reward std, policy std, KL, clip fraction,
   epochs run per update;
@@ -28,7 +29,9 @@ Writes to ``--out-dir`` (default ``analysis/out``):
   per precision target, for each hand-off and each optimizer alone, and
   its speedup over the prior per function;
 * ``summary.md`` plus ``runs.csv`` / ``episodes.csv`` / ``ert.csv``: the numbers
-  behind them.
+  behind them, and ``outcomes.csv``: wins, ties and losses against every other run.
+
+Plain BBOB problems and MA-BBOB mixtures are reported apart everywhere (``set``).
 """
 
 from __future__ import annotations
@@ -48,6 +51,7 @@ from algorithm_translation.analysis.data import (
     load_episodes,
     load_run,
     load_wandb_run,
+    outcome_counts,
     run_summary,
 )
 
@@ -58,6 +62,13 @@ ERT_NOTE = (
     "at the hand-off. `speedup_vs_prior`: geometric mean of ERT prior / translated over "
     "the `cells` (function x dimension) where both reached the target, > 1 = translated "
     "faster; `only_*`: cells where just one did. Per cell: `ert.csv`.\n"
+)
+
+
+OUTCOME_NOTE = (
+    "The translated hand-off against each other run (`vs`), by AOCC (ties within 1e-6). "
+    "`wins` / `ties` / `losses` count problems, each averaged over its runs first; "
+    "`episode_*` count single episodes.\n"
 )
 
 
@@ -104,6 +115,11 @@ def _unique_labels(runs, episodes: pd.DataFrame) -> None:
         episodes["label"] = episodes["_file"].map(mapping)
 
 
+def _figure_link(name: str) -> str:
+    """An image for a static figure, a link for an HTML-only one."""
+    return f"[{name}]({name})\n" if name.endswith(".html") else f"![{name}]({name})\n"
+
+
 def markdown_table(df: pd.DataFrame, digits: int = 4) -> str:
     """A pipe table without the optional ``tabulate`` dependency."""
     if df.empty:
@@ -123,7 +139,6 @@ def markdown_table(df: pd.DataFrame, digits: int = 4) -> str:
 def main(argv=None) -> None:
     args = parse_args(argv)
     os.makedirs(args.out_dir, exist_ok=True)
-    plots.style()
     labels = iter(args.label)
 
     runs = [load_run(path, next(labels, None)) for path in args.runs]
@@ -133,8 +148,7 @@ def main(argv=None) -> None:
 
     _unique_labels([*runs], episodes)
 
-    def out(name: str) -> str:
-        return os.path.join(args.out_dir, f"{name}.{args.format}")
+    where = {"out_dir": args.out_dir, "fmt": args.format}
 
     written: list[str] = []
     md = ["# Analysis\n"]
@@ -143,12 +157,12 @@ def main(argv=None) -> None:
         for r in runs:
             print(f"run {r.label}: {len(r.history)} updates logged, "
                   f"{r.evals['update'].nunique() if not r.evals.empty else 0} checkpoint evals")
-        written.append(plots.plot_training(runs, out("training"), smooth=args.smooth))
-        written.append(plots.plot_eval_curves(runs, out("eval_curves")))
+        written.append(plots.plot_training(runs, name="training", smooth=args.smooth, **where))
+        written.append(plots.plot_eval_curves(runs, name="eval_curves", **where))
         for r in runs:
             for split in ("held-out", "held-in"):
                 written.append(plots.plot_by_function(
-                    r, split, out(f"by_function_{_slug(r.label)}_{split}")
+                    r, split, name=f"by_function_{_slug(r.label)}_{split}", **where
                 ))
         rs = run_summary(runs, tail=args.smooth)
         rs.to_csv(os.path.join(args.out_dir, "runs.csv"), index=False)
@@ -161,14 +175,18 @@ def main(argv=None) -> None:
     if not episodes.empty:
         summary = episode_summary(episodes)
         summary.to_csv(os.path.join(args.out_dir, "episodes.csv"), index=False)
-        written.append(plots.plot_episode_gain(episodes, summary, out("episodes_gain")))
-        written.append(plots.plot_episode_outcomes(episodes, out("episodes_outcomes")))
-        written.append(plots.plot_episode_precision(episodes, out("episodes_precision")))
+        written.append(plots.plot_episode_gain(episodes, summary, name="episodes_gain", **where))
+        written.append(plots.plot_episode_outcomes(episodes, name="episodes_outcomes", **where))
+        written.append(plots.plot_episode_precision(episodes, name="episodes_precision", **where))
+        outcomes = outcome_counts(episodes, ["label", "direction", "set"])
+        outcomes.to_csv(os.path.join(args.out_dir, "outcomes.csv"), index=False)
         md += ["## Held-out episodes\n",
+               "BBOB problems and MA-BBOB mixtures of them (`set`) are reported apart. "
                "reward_relative: mean AOCC of translated - prior (the training reward "
                "under --reward-mode relative), ci95 its 95% half-width; win rate vs the "
                "prior counts ties as half.\n",
-               markdown_table(summary)]
+               markdown_table(summary),
+               "### Wins, ties and losses\n", OUTCOME_NOTE, markdown_table(outcomes)]
         ert = ert_summary(episodes)
         if ert.empty:
             print("no ERT: the eval CSVs have no FE-to-target columns, re-run `uv run eval --save`")
@@ -177,20 +195,19 @@ def main(argv=None) -> None:
             if missing:
                 print(f"no ERT for {sorted(missing)}: saved without FE-to-target columns")
             ert_table(episodes).to_csv(os.path.join(args.out_dir, "ert.csv"), index=False)
-            written.append(plots.plot_ert(ert, out("episodes_ert")))
+            written.append(plots.plot_ert(ert, name="episodes_ert", **where))
             written.append(plots.plot_ert_by_function(
-                ert_table(episodes, by=("function",)), out("episodes_ert_by_function")
+                ert_table(episodes, by=("function",)), name="episodes_ert_by_function", **where
             ))
             md += ["## Expected Running Time\n", ERT_NOTE, markdown_table(ert)]
         overall = summary[summary["function"] == "all"]
         for row in overall.itertuples(index=False):
-            print(f"{row.label} {row.direction}: reward/relative={row.reward_relative:+.4f} "
-                  f"± {row.ci95:.4f} | win rate vs prior {row.win_rate_vs_prior:.3f} "
-                  f"({row.episodes} episodes)")
+            print(f"{row.label} {row.direction} [{row.set}]: "
+                  f"reward/relative={row.reward_relative:+.4f} ± {row.ci95:.4f} | "
+                  f"win rate vs prior {row.win_rate_vs_prior:.3f} ({row.episodes} episodes)")
 
     written = [w for w in written if w]
-    md += ["## Figures\n", *(f"![{os.path.basename(w)}]({os.path.basename(w)})\n"
-                             for w in written)]
+    md += ["## Figures\n", *(_figure_link(os.path.basename(w)) for w in written)]
     md_path = os.path.join(args.out_dir, "summary.md")
     with open(md_path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(md))

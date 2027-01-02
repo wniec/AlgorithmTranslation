@@ -67,7 +67,6 @@ class MADDE(SubOptimizer):
         self.lpsr = self.np_max != self.np_min
 
         self.h = max(1, int(round(self.hm * n)))  # memory size
-        self._n_generations = 0
 
     # ------------------------------------------------------------------ #
     # helpers                                                              #
@@ -316,34 +315,25 @@ class MADDE(SubOptimizer):
             state = self.iterate(*state)
         return self._collect(fitness)
 
-    def _collect(self, fitness):
-        result = super()._collect(fitness)
-        result["_n_generations"] = self._n_generations
-        return result
-
     # ------------------------------------------------------------------ #
     # warm-start contract                                                  #
     # ------------------------------------------------------------------ #
 
-    def set_data(self, x=None, y=None, best_x=None, best_y=None, **kwargs):
+    def _load_warm_start(self, x, y, **fields) -> dict:
         ws: dict = {}
         if x is not None and y is not None and len(x) >= self.n_individuals:
             ws["x"] = np.asarray(x, dtype=float)
             ws["y"] = np.asarray(y, dtype=float)
         for key in ("archive", "archive_y", "m_f", "m_cr", "p_m"):
-            if kwargs.get(key) is not None:
-                ws[key] = np.asarray(kwargs[key], dtype=float)
-        if kwargs.get("k_mem") is not None:
-            ws["k_mem"] = int(kwargs["k_mem"])
-        self._warm_start = ws
-        if best_x is not None:
-            self.best_so_far_x = np.copy(best_x)
-        if best_y is not None:
-            self.best_so_far_y = float(best_y)
+            if fields.get(key) is not None:
+                ws[key] = np.asarray(fields[key], dtype=float)
+        if fields.get("k_mem") is not None:
+            ws["k_mem"] = int(fields["k_mem"])
+        return ws
 
     def get_data(self) -> dict:
         ws = dict(self._warm_start)
-        if self._n_generations == 0 and ws.get("x") is None and self.y_history:
+        if self._n_generations == 0 and ws.get("x") is None and len(self.y_history):
             # Stopped before the first generation finished (its 2 * npm * D^2
             # evaluations are a large share of the budget at high D): the state is
             # what was evaluated so far, the best NP points, and the archive is

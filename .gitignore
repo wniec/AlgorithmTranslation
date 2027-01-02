@@ -20,3 +20,4 @@ wandb/
 analysis/out
 /results/
 logs/
+*.zip

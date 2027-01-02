@@ -32,7 +32,7 @@ def _source_cov(state: CanonicalState) -> tuple[Tensor | None, Tensor] | None:
     spec = get_spec(state.algo)
     cov_field = spec.with_role(Role.COVARIANCE)
     if cov_field.name not in state.specific:
-        return None  # e.g. a shared-only state (``target_population``)
+        return None  # a state with only its shared fields
     cov = state.specific[cov_field.name]
     cov = 0.5 * (cov + cov.transpose(-2, -1))
 

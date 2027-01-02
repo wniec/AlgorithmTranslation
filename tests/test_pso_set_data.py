@@ -21,7 +21,7 @@ def _cfg(problem_id="bbob_f001_i01_d05"):
 
 def _pso(n_individuals=5, dim=5):
     cfg = _cfg()
-    return PORTFOLIO["PSO"](
+    return PORTFOLIO["SPSO"](
         cfg,
         {
             "max_function_evaluations": 100,

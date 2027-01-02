@@ -19,7 +19,7 @@ def _random_state(algo: str, B=2, N=6, D=4) -> CanonicalState:
     vals = torch.randn(B, N, generator=g)
     best_x = torch.randn(B, D, generator=g)
     best_y = torch.randn(B, generator=g)
-    if algo == "PSO":
+    if algo == "SPSO":
         specific = {
             "velocity": torch.randn(B, N, D, generator=g),
             "pbest_x": torch.randn(B, N, D, generator=g),
@@ -36,15 +36,15 @@ def _random_state(algo: str, B=2, N=6, D=4) -> CanonicalState:
 
 
 def _ctx(state):
-    return NormContext.from_shared(state.positions, state.values)
+    return NormContext.from_state(state)
 
 
 def test_particle_permutation_invariance_of_global_vec():
-    translator = Translator("PSO", "CMAES").eval()
-    s = _random_state("PSO")
+    translator = Translator("SPSO", "CMAES").eval()
+    s = _random_state("SPSO")
     perm = torch.randperm(s.n)
     s_perm = CanonicalState(
-        "PSO",
+        "SPSO",
         s.positions[:, perm],
         s.values[:, perm],
         s.best_x,
@@ -60,8 +60,8 @@ def test_particle_permutation_invariance_of_global_vec():
 
 
 def test_coordinate_permutation_equivariance():
-    translator = Translator("PSO", "CMAES").eval()
-    s = _random_state("PSO")
+    translator = Translator("SPSO", "CMAES").eval()
+    s = _random_state("SPSO")
     perm = torch.randperm(s.d)
 
     def permute_coords(state):
@@ -90,8 +90,8 @@ def test_coordinate_permutation_equivariance():
 
 
 def test_covariance_output_is_psd():
-    translator = Translator("PSO", "CMAES").eval()
-    s = _random_state("PSO")
+    translator = Translator("SPSO", "CMAES").eval()
+    s = _random_state("SPSO")
     with torch.no_grad():
         out = translator.translate(s, _ctx(s))
     cov = out.specific["sigma_cov"]

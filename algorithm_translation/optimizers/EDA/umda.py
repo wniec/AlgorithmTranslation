@@ -67,7 +67,6 @@ class UMDA(SubOptimizer):
         self.selection_ratio: float = options.get("selection_ratio", SELECTION_RATIO)
         self.n_parents = n_selected(self.n_individuals, self.selection_ratio)
         self.learning_rate: float = options.get("learning_rate", LEARNING_RATE)
-        self._n_generations = 0
 
     # ------------------------------------------------------------------ #
 
@@ -133,28 +132,13 @@ class UMDA(SubOptimizer):
 
     # ------------------------------------------------------------------ #
 
-    def set_data(self, x=None, y=None, best_x=None, best_y=None, mean=None, std=None, **kwargs):
+    def _load_warm_start(self, x, y, *, mean=None, std=None, **fields) -> dict:
         n = self.ndim_problem
-
-        def _vec(v):
-            return None if v is None or np.asarray(v).shape != (n,) else np.asarray(v, float)
-
-        self._warm_start = {"mean": _vec(mean), "std": _vec(std), "x": None, "y": None}
+        ws = {"mean": self._valid(mean, n), "std": self._valid(std, n), "x": None, "y": None}
         # Every handed-over point is kept (not truncated to n_individuals), so a
         # population-only hand-off estimates from exactly the points the
         # computed prior sees. The first generation then resizes the population.
         if x is not None and y is not None and len(x) > 0:
-            self._warm_start["x"] = np.asarray(x, float)
-            self._warm_start["y"] = np.asarray(y, float).reshape(-1)
-        if best_x is not None:
-            self.best_so_far_x = np.copy(best_x)
-        if best_y is not None:
-            self.best_so_far_y = float(best_y)
-
-    def get_data(self) -> dict:
-        return dict(self._warm_start)
-
-    def _collect(self, fitness):
-        result = super()._collect(fitness)
-        result["_n_generations"] = self._n_generations
-        return result
+            ws["x"] = np.asarray(x, float)
+            ws["y"] = np.asarray(y, float).reshape(-1)
+        return ws

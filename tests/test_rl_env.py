@@ -7,16 +7,19 @@ import numpy as np
 import pytest
 
 from algorithm_translation.rl.env import TranslationEnv
+from algorithm_translation.rl.episode import EpisodeConfig
+from algorithm_translation.rl.grpo.config import GRPOConfig
+from algorithm_translation.rl.grpo.rollout import collect_group
 from algorithm_translation.rl.policy import TranslationPolicy
 from algorithm_translation.rl.reward import _REWARD_EPS, _log_scale, log_scaled_improvement
 from algorithm_translation.rl.scoring import normalize_reward_modes
 from algorithm_translation.suite import IOHSuite, build_problem_ids
 
 
-def make_env(source="PSO", target="CMAES", **kw):
-    options = {"fe_multiplier": 200, "n_source": 12, "n_target": 12, "seed": 0, **kw}
+def make_env(source="SPSO", target="CMAES", seed=0, **kw):
+    config = EpisodeConfig(**{"fe_multiplier": 200, "n_source": 12, "n_target": 12, **kw})
     problems = build_problem_ids({1, 2}, dims=[2], instances=[1])
-    return TranslationEnv(source, target, problems, IOHSuite(), **options)
+    return TranslationEnv(source, target, problems, IOHSuite(), config, seed=seed)
 
 
 def population_only(obs):
@@ -74,17 +77,21 @@ def test_post_switch_seed_varies_per_episode():
     assert len(set(seeds)) == 3
 
 
-def test_spec_rebuilds_the_same_env():
+def test_a_pickled_env_is_the_same_env():
+    """Rollout workers get the envs pickled, without the live episode."""
+    import pickle
+
     env = make_env(seed=5, reward_mode="noswitch,relative", reward_seeds=2)
-    again = TranslationEnv(**env.spec())
-    assert again.spec() == env.spec()
+    env.reset(0)
+    again = pickle.loads(pickle.dumps(env))
+    assert again.scorer is None and again.config == env.config and again.seed == env.seed
     rewards = [e.evaluate_action(population_only(e.reset(1))).reward for e in (env, again)]
     assert rewards[0] == rewards[1]
 
 
 def test_relative_reward_is_zero_for_the_baseline_hand_off():
     env = make_env(reward_mode="relative", seed=5)
-    assert env.reward_measure == "aocc"
+    assert env.config.reward_measure == "aocc"
     for _ in range(3):
         assert env.reset() is not None
         native = env.scorer.relative_baseline_native(env.scorer.seeds[0])
@@ -113,6 +120,15 @@ def test_several_modes_sum_their_rewards():
     assert scored.reward == pytest.approx(sum(single.values()), abs=1e-12)
 
 
+def test_parts_are_logged_only_for_several_modes():
+    policy = TranslationPolicy("SPSO", "CMAES", hidden=16, n_layers=1)
+    cfg = GRPOConfig(group_size=3)
+    assert collect_group(policy, [make_env(reward_mode="relative")], cfg, 0).parts == {}
+    group = collect_group(policy, [make_env(reward_mode="noswitch,relative")], cfg, 0)
+    total = np.sum([group.parts["noswitch"], group.parts["relative"]], axis=0)
+    assert group.rewards.tolist() == pytest.approx(total.tolist())
+
+
 def test_normalize_reward_modes_parsing_and_validation():
     norm = normalize_reward_modes
     assert norm("relative") == ["relative"]
@@ -137,7 +153,7 @@ def test_log_scaled_reward_properties():
 
 
 def test_hand_off_has_the_targets_own_population_size():
-    for source, target, n_source, n_target in (("PSO", "CMAES", 8, 20), ("CMAES", "PSO", 20, 8)):
+    for source, target, n_source, n_target in (("SPSO", "CMAES", 8, 20), ("CMAES", "SPSO", 20, 8)):
         env = make_env(source, target, n_source=n_source, n_target=n_target)
         obs = env.reset()
         assert len(obs["native"]["x"]) == n_source

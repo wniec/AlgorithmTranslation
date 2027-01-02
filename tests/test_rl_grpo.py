@@ -2,12 +2,14 @@
 update's minibatches, and training runs that a seed fully determines."""
 
 import copy
+import itertools
 import math
 
 import numpy as np
 import pytest
 import torch
 
+from algorithm_translation.models.norm import NormContext
 from algorithm_translation.rl.grpo import (
     GroupCollector,
     GRPOConfig,
@@ -16,6 +18,7 @@ from algorithm_translation.rl.grpo import (
     update,
 )
 from algorithm_translation.rl.policy import TranslationPolicy
+from algorithm_translation.state.canonical import collate
 from tests.test_rl_env import make_env
 
 SMALL = {
@@ -29,7 +32,7 @@ SMALL = {
 }
 
 
-def _policy(source="PSO", target="CMAES"):
+def _policy(source="SPSO", target="CMAES"):
     torch.manual_seed(0)
     return TranslationPolicy(source, target, hidden=16, n_layers=1)
 
@@ -71,8 +74,8 @@ def test_act_group_is_seeded_and_its_log_probs_match_the_policy():
 
 def test_grpo_runs_and_metrics_finite():
     log = train_grpo(_policy(), [make_env()], GRPOConfig(**SMALL))
-    assert len(log.history) == 2
-    for row in log.history:
+    assert len(log) == 2
+    for row in log:
         assert row["n_groups"] == 3 and row["n_samples"] == 12
         assert all(math.isfinite(v) for v in row.values())
 
@@ -85,7 +88,7 @@ def test_a_seed_determines_the_training_run(n_workers):
         envs = [make_env("MADDE", "CMAES", n_source=None, n_target=None, seed=s) for s in (0, 1)]
         policy = _policy("MADDE", "CMAES")
         log = train_grpo(policy, envs, GRPOConfig(**SMALL, n_workers=workers))
-        return policy.state_dict(), log.history
+        return policy.state_dict(), log
 
     weights, history = run(1)
     weights_again, history_again = run(n_workers)
@@ -144,13 +147,58 @@ def test_a_minibatch_mixes_population_sizes():
 
 def test_target_kl_stops_after_an_epoch():
     cfg = GRPOConfig(**{**SMALL, "updates": 1, "epochs": 4, "target_kl": 1e-9})
-    row = train_grpo(_policy(), [make_env()], cfg).history[0]
+    row = train_grpo(_policy(), [make_env()], cfg)[0]
     assert row["kl_early_stop"] == 1.0
     assert row["epochs_run"] == 1
     assert "clip_frac/epoch0" in row and "clip_frac/epoch1" not in row
     assert row["approx_kl"] == row["approx_kl/epoch0"] > 1.5e-9
 
     cfg.target_kl = None
-    row = train_grpo(_policy(), [make_env()], cfg).history[0]
+    row = train_grpo(_policy(), [make_env()], cfg)[0]
     assert row["kl_early_stop"] == 0.0 and row["epochs_run"] == 4
     assert all(f"approx_kl/epoch{e}" in row for e in range(4))
+
+
+def test_std_ceiling_and_lr_factor_schedules():
+    from algorithm_translation.rl.grpo.config import lr_factor, std_ceiling
+
+    assert std_ceiling(0, 5, -1.5, -3.0) == -1.5
+    assert std_ceiling(4, 5, -1.5, -3.0) == -3.0
+    assert std_ceiling(2, 5, -1.5, -3.0) == pytest.approx(-2.25)
+    # held at the start up to decay_start * (updates - 1), then linear to the end
+    assert std_ceiling(2, 5, -1.5, -3.0, 0.5) == -1.5
+    assert std_ceiling(3, 5, -1.5, -3.0, 0.5) == pytest.approx(-2.25)
+    assert std_ceiling(4, 5, -1.5, -3.0, 0.5) == -3.0
+    f = [lr_factor(u, 11, 0.1, 0.5) for u in range(11)]
+    assert f[:6] == [1.0] * 6  # constant over the first half
+    assert f[-1] == pytest.approx(0.1)
+    assert all(a >= b for a, b in itertools.pairwise(f))
+
+
+def test_log_std_ceiling_caps_the_std_and_travels_in_the_state_dict():
+    policy = TranslationPolicy("SPSO", "CMAES", hidden=16, n_layers=1, log_std_init=-1.0)
+    policy.set_log_std_max(-2.0)
+    assert torch.all(policy.log_std <= -2.0)
+    with torch.no_grad():  # a residual that pushes the std up is capped too
+        policy.std_token_head.bias.fill_(5.0)
+    obs = make_env().reset()
+    batch = collate([policy.source_state(obs)])
+    z = policy.translator.encode(batch, NormContext.from_state(batch))
+    assert torch.all(policy.action_std(z, batch.n) <= math.exp(-2.0) + 1e-6)
+    copy_ = TranslationPolicy("SPSO", "CMAES", hidden=16, n_layers=1)
+    copy_.load_state_dict(policy.state_dict())
+    assert float(copy_.log_std_max) == -2.0
+
+
+def test_schedules_in_training():
+    cfg = GRPOConfig(**{**SMALL, "updates": 3, "lr": 1e-4, "log_std_final": -2.5, "lr_final": 1e-5})
+    policy = TranslationPolicy("SPSO", "CMAES", hidden=16, n_layers=1, log_std_init=-1.0)
+    log = train_grpo(policy, [make_env()], cfg)
+    caps = [row["policy_std_cap"] for row in log]
+    lrs = [row["lr"] for row in log]
+    assert caps == pytest.approx([math.exp(-1.0), math.exp(-1.75), math.exp(-2.5)])
+    assert lrs[0] == pytest.approx(1e-4) and lrs[-1] == pytest.approx(1e-5)
+    for row, cap in zip(log, caps, strict=True):
+        assert row["policy_std_max"] <= cap + 1e-6
+    plain = train_grpo(_policy(), [make_env()], GRPOConfig(**SMALL))[0]
+    assert "policy_std_cap" not in plain and "lr" not in plain

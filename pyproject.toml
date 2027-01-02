@@ -1,7 +1,7 @@
 [project]
 name = "algorithm-translation"
 version = "0.1.0"
-description = "Learned translation of internal state between metaheuristic optimizers (PSO, CMA-ES, MadDE, BOBYQA) on COCO-BBOB"
+description = "Learned translation of internal state between metaheuristic optimizers (PSO, CMA-ES, MadDE, UMDA, AMaLGaM) on COCO-BBOB"
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "ioh>=0.3.0",
@@ -13,7 +13,8 @@ dependencies = [
     "wandb>=0.27.2",
     "python-dotenv>=1.2.2",
     "pandas>=2.0.3",
-    "matplotlib>=3.7",
+    "plotly>=7.2.0",
+    "kaleido>=1.5.2",
 ]
 
 [project.scripts]
@@ -48,10 +49,6 @@ markers = [
 ]
 
 [dependency-groups]
-analysis = [
-    "kaleido>=1.5.2",
-    "plotly>=7.2.0",
-]
 dev = [
     "pytest>=8.0.0",
     "ruff>=0.14.5",

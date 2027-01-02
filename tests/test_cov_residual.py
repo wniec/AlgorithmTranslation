@@ -3,6 +3,7 @@
 import pytest
 import torch
 
+from algorithm_translation.checkpoint import load_translator, make_checkpoint
 from algorithm_translation.cli.train import parse_args
 from algorithm_translation.models.heads import StateDecoder
 from algorithm_translation.models.norm import NormContext
@@ -10,7 +11,6 @@ from algorithm_translation.models.prior import computed_specific
 from algorithm_translation.models.prior.residual import apply_factor
 from algorithm_translation.rl.policy import TranslationPolicy
 from algorithm_translation.state.canonical import CanonicalState
-from algorithm_translation.train_loop import load_translator, make_checkpoint
 
 TARGETS = {"CMAES": "sigma_cov", "AMALGAM": "cov"}
 
@@ -63,7 +63,7 @@ def test_residual_permutes_with_the_coordinates(kind):
 @pytest.mark.parametrize("kind", ["widen", "reshape"])
 def test_cov_only_changes_nothing_but_the_covariance(target, kind):
     s = _state()
-    ctx = NormContext.from_shared(s.positions, s.values)
+    ctx = NormContext.from_state(s)
     dec = StateDecoder(target, cov_rank=4, cov_residual=kind, cov_only=True)
     assert dec.segment_names() == ["cov_L"]
     assert dec.action_dim(8, 30) == 8 * 4
@@ -76,7 +76,7 @@ def test_cov_only_changes_nothing_but_the_covariance(target, kind):
 
 
 def test_options_do_not_change_targets_without_a_covariance():
-    for target in ("UMDA", "BOBYQA", "MADDE"):
+    for target in ("UMDA", "MADDE"):
         a = StateDecoder(target)
         b = StateDecoder(target, cov_residual="reshape", cov_only=True)
         assert a.layout(5, 12) == b.layout(5, 12)
@@ -87,9 +87,9 @@ def test_checkpoint_keeps_the_options(tmp_path):
     path = tmp_path / "m.pt"
     torch.save(make_checkpoint(ac, {}), path)
     translator = load_translator(str(path))
-    assert translator.cov_only and translator.cov_residual == "reshape"
+    assert translator.decoder.cov_only and translator.decoder.cov_residual == "reshape"
     s = _state()
-    ctx = NormContext.from_shared(s.positions, s.values)
+    ctx = NormContext.from_state(s)
     with torch.no_grad():
         got = translator.translate(s, ctx).specific["sigma_cov"]
         want = ac.translator.translate(s, ctx).specific["sigma_cov"]
@@ -100,7 +100,7 @@ def test_checkpoint_keeps_the_options(tmp_path):
     "argv",
     [
         ["MADDE", "UMDA", "--cov-only"],
-        ["MADDE", "BOBYQA", "--cov-residual", "reshape"],
+        ["CMAES", "MADDE", "--cov-residual", "reshape"],
         ["MADDE", "CMAES", "--cov-only", "--cov-rank", "0"],
     ],
 )

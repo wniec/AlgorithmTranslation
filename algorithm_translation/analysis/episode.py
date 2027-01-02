@@ -10,15 +10,14 @@ import pandas as pd
 from algorithm_translation.analysis.common import GRID
 from algorithm_translation.analysis.geometry import cmaes_geometry
 from algorithm_translation.analysis.latent import encode_g, warp_invariance
-from algorithm_translation.cli import population_sizes
 from algorithm_translation.evaluation.heldout import (
     REFERENCES,
     Episode,
     function_label,
-    heldout_order,
     play_episode,
     start_heldout,
 )
+from algorithm_translation.rl.episode import EpisodeConfig
 from algorithm_translation.state.canonical import to_canonical
 from algorithm_translation.suite import IOHSuite
 
@@ -57,16 +56,17 @@ def _cmaes_columns(ep: Episode) -> tuple[dict, dict]:
     return row, {"tr_c_eig": decoded["c_eig"], "prior_c_eig": base["c_eig"]}
 
 
-def run_episode(translator, problem_id, suite, *, aocc_decades=4.0, warp_seeds=(0, 1), **options):
-    """``play_episode`` plus the behaviour columns. Returns ``(row, trajectory)``, or None
-    when the source has no full state at the switch."""
-    ep = play_episode(translator, problem_id, suite, aocc_decades=aocc_decades, **options)
+def run_episode(
+    translator, problem_id, suite, config: EpisodeConfig, *, warp_seeds=(0, 1), **options
+):
+    """``play_episode`` plus what the behaviour analysis needs. Returns ``(row, behaviour
+    columns, trajectory)``, or None when the source has no full state at the switch."""
+    ep = play_episode(translator, problem_id, suite, config, **options)
     if ep is None:
         return None
     sw = ep.start.switch
     g0 = encode_g(translator, ep.source_state)  # the encoder's global latent
-    row = {
-        **ep.row,
+    extra = {
         "function": function_label(problem_id),
         "dim": ep.source_state.d,
         "direction": f"{sw.source_algo}->{sw.target_algo}",
@@ -75,81 +75,53 @@ def run_episode(translator, problem_id, suite, *, aocc_decades=4.0, warp_seeds=(
     spectra = {"tr_c_eig": None, "prior_c_eig": None}
     if sw.target_algo == "CMAES":
         columns, spectra = _cmaes_columns(ep)
-        row |= columns
+        extra |= columns
     # Do g and the decoded shape ignore a monotone rescaling of the objective values?
     if warp_seeds:
-        row["warp_dg"], row["warp_dcond"] = warp_invariance(
+        extra["warp_dg"], extra["warp_dcond"] = warp_invariance(
             translator,
             ep.source_state,
             sw.n_handoff,
             ep.segment_seed,
             g0,
-            row.get("tr_condition", float("nan")),
+            extra.get("tr_condition", float("nan")),
             warp_seeds,
         )
     trajectory = {
-        "dim": row["dim"],
-        "function": row["function"],
+        "dim": extra["dim"],
+        "function": extra["function"],
         "g": g0,
-        "curves": _curves(ep, aocc_decades),
+        "curves": _curves(ep, config.aocc_decades),
         **spectra,
     }
-    return row, trajectory
+    return ep.row, extra, trajectory
 
 
-def collect(translator, args, test_ids, switch_cdb):
-    suite = IOHSuite()
-    n_source, n_target = population_sizes(args)
-    # Same problem order as evaluate_heldout, so the same (problem, switch point,
-    # seed) episodes as `uv run eval`.
-    ids = heldout_order(test_ids, args.seed, args.max_problems or None)
-    rows, trajs = [], []
-    total = len(ids) * args.eval_reps
-    done = 0
-    for p_idx, pid in enumerate(ids):
-        for rep in range(args.eval_reps):
-            res = run_episode(
-                translator,
-                pid,
-                suite,
-                fe_multiplier=args.fe_multiplier,
-                n_source=n_source,
-                n_target=n_target,
-                seed=args.seed,
-                problem_idx=p_idx,
-                seed_rep=rep,
-                switch_cdb=switch_cdb,
-                source_only=True,
-                warp_seeds=tuple(range(args.warp_seeds)),
-            )
-            if res is not None:
-                rows.append(res[0])
-                trajs.append(res[1])
-            done += 1
-            if done % 50 == 0 or done == total:
-                print(f"  {done}/{total} episodes", flush=True)
-    return pd.DataFrame(rows), trajs
+def split_results(results: list) -> tuple[list[dict], pd.DataFrame, list[dict]]:
+    """``run_episode``'s results, without the empty ones, as the evaluation's rows, the
+    table with the behaviour columns added, and the trajectories."""
+    results = [r for r in results if r is not None]
+    rows = [row for row, _, _ in results]
+    table = pd.DataFrame([{**row, **extra} for row, extra, _ in results])
+    return rows, table, [trajectory for _, _, trajectory in results]
 
 
-def collect_train_latents(translator, args, train_ids, switch_cdb, n):
+def collect_train_latents(translator, train_ids, config: EpisodeConfig, n: int, seed: int):
     """Encoder latents g for a sample of TRAINING problems (warmup + encode only,
     no target runs) -- the reference manifold for the held-out OOD distance."""
     suite = IOHSuite()
-    n_source, n_target = population_sizes(args)
-    rng = np.random.default_rng(args.seed)
+    rng = np.random.default_rng(seed)
     pick = rng.choice(len(train_ids), size=min(n, len(train_ids)), replace=False)
     gs = []
     for c, idx in enumerate(pick):
         start = start_heldout(
-            translator,
+            translator.algo_a,
+            translator.algo_b,
             train_ids[int(idx)],
             suite,
-            fe_multiplier=args.fe_multiplier,
-            n_source=n_source,
-            n_target=n_target,
-            seed=args.seed,
+            config,
+            seed=seed,
             problem_idx=int(idx),
-            switch_cdb=switch_cdb,
         )
         if start is not None:
             state = to_canonical(translator.algo_a, start.switch.source_native)

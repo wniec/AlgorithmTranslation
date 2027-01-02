@@ -8,9 +8,10 @@ over held-out functions (the same numbers as the report of ``compare_variants``)
 * ``warm_start``: computed warm start - points only,
 * ``points``: points only - fresh target.
 
-One row per step, one column per target group. Writes an interactive HTML file
-and, when kaleido finds Chrome (``uv run --group analysis plotly_get_chrome``),
-a static PDF/PNG/SVG for the paper.
+One row per step, one column per target group. The pairs, dimensions and groups are
+the CSVs' own: a target with several sources gets a column, the targets with one source
+share the last one ("Other targets"). Writes an interactive HTML file and, when kaleido
+finds Chrome (``uv run plotly_get_chrome``), a static PDF/PNG/SVG for the paper.
 
     uv run python -m algorithm_translation.analysis.plot_learning_by_dim \
         --out paper/images/learning_by_dim.pdf
@@ -22,6 +23,7 @@ import argparse
 import glob
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -34,27 +36,24 @@ from algorithm_translation.analysis.common import (
     INK_SECONDARY,
     SURFACE,
     rgba,
+    series_color,
 )
 from algorithm_translation.analysis.compare_variants import gain_sources, load
+from algorithm_translation.analysis.data import BBOB
 
-NAMES = {"MADDE": "MadDE", "SPSO": "PSO", "UMDA": "UMDA", "CMAES": "CMA-ES", "AMALGAM": "AMaLGaM"}
-# Colour and marker follow the source, so a source looks the same in every panel.
-SOURCE_STYLE = {
-    "MADDE": ("#257de0", "circle"),
-    "SPSO": ("#f47230", "square"),
-    "UMDA": ("#00b894", "triangle-up"),
-    "CMAES": ("#7a4fc9", "diamond"),
+# Display names of the optimizers (others are shown as they are).
+NAMES = {
+    "MADDE": "MadDE",
+    "SPSO": "SPSO",
+    "CMAES": "CMA-ES",
+    "AMALGAM": "AMaLGaM",
 }
-GROUPS = {
-    "CMA-ES target": ["MADDE->CMAES", "SPSO->CMAES", "UMDA->CMAES"],
-    "Other targets": ["CMAES->AMALGAM", "MADDE->AMALGAM", "SPSO->MADDE"],
-}
+SYMBOLS = ["circle", "square", "triangle-up", "diamond", "cross", "x", "star", "hexagon"]
 STEP_LABELS = {
     "learning": "gain from learning",
     "warm_start": "gain from warm start",
     "points": "gain from points",
 }
-DIMS = [2, 3, 5, 10, 20]
 LEGEND_PX = 78  # room under the plots for the x-axis title and the legends (three entries each)
 LEGEND_GAP_PX = 50  # from the bottom of the plots to the legends, below the x-axis title
 
@@ -64,29 +63,53 @@ def label(pair: str) -> str:
     return f"{NAMES.get(src, src)} → {NAMES.get(tgt, tgt)}"
 
 
+def source_styles(pairs) -> dict[str, tuple[str, str]]:
+    """Colour and marker per source, in order of appearance, so a source looks the same
+    in every panel."""
+    sources = list(dict.fromkeys(p.split("->")[0] for p in sorted(pairs)))
+    return {s: (series_color(i), SYMBOLS[i % len(SYMBOLS)]) for i, s in enumerate(sources)}
+
+
+def groups(pairs) -> dict[str, list[str]]:
+    """Columns of the figure: one per target with several sources, then one for every
+    target with a single source."""
+    by_target: dict[str, list[str]] = {}
+    for pair in sorted(pairs):
+        by_target.setdefault(pair.split("->")[1], []).append(pair)
+    many = {t: ps for t, ps in by_target.items() if len(ps) > 1}
+    out = {
+        f"{NAMES.get(t, t)} target": ps for t, ps in sorted(many.items(), key=lambda x: -len(x[1]))
+    }
+    single = [ps[0] for t, ps in by_target.items() if t not in many]
+    if single:
+        out["Other targets" if out else "Targets"] = single
+    return out
+
+
 def by_dim(csvs: list[str]) -> pd.DataFrame:
     """Each step's gain and interval per pair and dimension, on the BBOB problems (the
     interval is over functions, which mixtures do not have)."""
     table = gain_sources(load(csvs), by=("dim",))
-    return table[table["set"] == "BBOB"]
+    return table[table["set"] == BBOB]
 
 
 def plot(table: pd.DataFrame, steps: list[str], width: int, height: int) -> go.Figure:
-    groups = {k: [p for p in v if p in set(table.pair)] for k, v in GROUPS.items()}
-    groups = {k: v for k, v in groups.items() if v}
+    columns = groups(set(table.pair))
+    styles = source_styles(set(table.pair))
+    dims = sorted(int(d) for d in table.dim.unique())
     fig = make_subplots(
         rows=len(steps),
-        cols=len(groups),
+        cols=len(columns),
         shared_yaxes=True,
         shared_xaxes=True,
-        subplot_titles=list(groups) + [""] * (len(groups) * (len(steps) - 1)),
+        subplot_titles=list(columns) + [""] * (len(columns) * (len(steps) - 1)),
         horizontal_spacing=0.04,
         vertical_spacing=0.07,
     )
-    n = max(len(v) for v in groups.values())
-    for col, pairs in enumerate(groups.values(), start=1):
+    n = max(len(v) for v in columns.values())
+    for col, pairs in enumerate(columns.values(), start=1):
         for k, pair in enumerate(pairs):
-            color, symbol = SOURCE_STYLE.get(pair.split("->")[0], (INK_SECONDARY, "circle"))
+            color, symbol = styles[pair.split("->")[0]]
             s = table[table.pair == pair].sort_values("dim")
             # Nudge the pairs apart on the log axis so the intervals do not overlap.
             x = s.dim * (1 + 0.045 * (k - (n - 1) / 2))
@@ -102,11 +125,21 @@ def plot(table: pd.DataFrame, steps: list[str], width: int, height: int) -> go.F
                         legend="legend" if col == 1 else f"legend{col}",
                         showlegend=row == 1,
                         line={"color": color, "width": 2},
-                        marker={"color": color, "symbol": symbol, "size": 7,
-                                "line": {"color": SURFACE, "width": 1}},
-                        error_y={"type": "data", "symmetric": False, "array": hi - s[step],
-                                 "arrayminus": s[step] - lo, "color": rgba(color, 0.55),
-                                 "thickness": 1.2, "width": 0},
+                        marker={
+                            "color": color,
+                            "symbol": symbol,
+                            "size": 7,
+                            "line": {"color": SURFACE, "width": 1},
+                        },
+                        error_y={
+                            "type": "data",
+                            "symmetric": False,
+                            "array": hi - s[step],
+                            "arrayminus": s[step] - lo,
+                            "color": rgba(color, 0.55),
+                            "thickness": 1.2,
+                            "width": 0,
+                        },
                         customdata=list(zip(s.dim, lo, hi, s.functions, strict=True)),
                         hovertemplate=(
                             f"<b>{label(pair)}</b><br>D = %{{customdata[0]}}<br>"
@@ -121,20 +154,32 @@ def plot(table: pd.DataFrame, steps: list[str], width: int, height: int) -> go.F
     for row, step in enumerate(steps, start=1):
         lo, hi = min(table[f"{step}_lo"].min(), 0.0), max(table[f"{step}_hi"].max(), 0.0)
         pad = 0.06 * (hi - lo)
-        for col in range(1, len(groups) + 1):
+        for col in range(1, len(columns) + 1):
             fig.add_hline(y=0, line={"color": INK_SECONDARY, "width": 1}, row=row, col=col)
             fig.update_yaxes(range=[lo - pad, hi + pad], row=row, col=col)
         fig.update_yaxes(title_text=STEP_LABELS[step], row=row, col=1)
+    span = np.log10([min(dims), max(dims)])
     fig.update_xaxes(
-        type="log", tickvals=DIMS, ticktext=[str(d) for d in DIMS],
-        range=[0.22, 1.39], showgrid=True, gridcolor=GRIDLINE,
-        linecolor=AXIS, ticks="outside", tickcolor=AXIS,
+        type="log",
+        tickvals=dims,
+        ticktext=[str(d) for d in dims],
+        range=[span[0] - 0.08, span[1] + 0.09],
+        showgrid=True,
+        gridcolor=GRIDLINE,
+        linecolor=AXIS,
+        ticks="outside",
+        tickcolor=AXIS,
     )
-    for col in range(1, len(groups) + 1):
+    for col in range(1, len(columns) + 1):
         fig.update_xaxes(title_text="dimension D", row=len(steps), col=col)
     fig.update_yaxes(
-        showgrid=True, gridcolor=GRIDLINE, zeroline=False,
-        linecolor=AXIS, ticks="outside", tickcolor=AXIS, tickformat=".2f",
+        showgrid=True,
+        gridcolor=GRIDLINE,
+        zeroline=False,
+        linecolor=AXIS,
+        ticks="outside",
+        tickcolor=AXIS,
+        tickformat=".2f",
     )
     fig.update_layout(
         width=width,
@@ -147,13 +192,23 @@ def plot(table: pd.DataFrame, steps: list[str], width: int, height: int) -> go.F
     )
     fig.update_annotations(font={"size": 12, "color": INK_PRIMARY})
     # One legend under each column, listing that column's pairs.
-    for col in range(1, len(groups) + 1):
+    for col in range(1, len(columns) + 1):
         domain = fig.get_subplot(len(steps), col).xaxis.domain
-        fig.update_layout({"legend" if col == 1 else f"legend{col}": {
-            "x": domain[0], "xanchor": "left", "y": -LEGEND_GAP_PX / (height - 32 - LEGEND_PX),
-            "yanchor": "top", "orientation": "v", "bgcolor": "rgba(0,0,0,0)",
-            "font": {"color": INK_PRIMARY, "size": 10}, "itemwidth": 30, "tracegroupgap": 0,
-        }})
+        fig.update_layout(
+            {
+                "legend" if col == 1 else f"legend{col}": {
+                    "x": domain[0],
+                    "xanchor": "left",
+                    "y": -LEGEND_GAP_PX / (height - 32 - LEGEND_PX),
+                    "yanchor": "top",
+                    "orientation": "v",
+                    "bgcolor": "rgba(0,0,0,0)",
+                    "font": {"color": INK_PRIMARY, "size": 10},
+                    "itemwidth": 30,
+                    "tracegroupgap": 0,
+                }
+            }
+        )
     return fig
 
 
@@ -171,20 +226,33 @@ def write(fig: go.Figure, out: Path) -> None:
     except Exception as exc:  # kaleido missing, or no Chrome for it to drive
         first = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
         print(f"[{out.name} skipped: {type(exc).__name__} {first}]")
-        print("  run `uv run --group analysis plotly_get_chrome` once, then rerun")
+        print("  run `uv run plotly_get_chrome` once, then rerun")
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--csv", nargs="+", default=None,
-                    help="per-episode CSVs (default: results/post_training/csv/*.csv)")
-    ap.add_argument("--steps", nargs="+", default=["learning"], choices=list(STEP_LABELS),
-                    help="one row per step (default: learning)")
+    ap.add_argument(
+        "--csv",
+        nargs="+",
+        default=None,
+        help="per-episode CSVs (default: results/post_training/csv/*.csv)",
+    )
+    ap.add_argument(
+        "--steps",
+        nargs="+",
+        default=["learning"],
+        choices=list(STEP_LABELS),
+        help="one row per step (default: learning)",
+    )
     ap.add_argument("--width", type=int, default=420)
-    ap.add_argument("--height", type=int, default=None,
-                    help="default: 200 per row plus the legends")
-    ap.add_argument("--out", default="paper/images/learning_by_dim.pdf",
-                    help=".pdf/.png/.svg (an .html is written next to it) or .html")
+    ap.add_argument(
+        "--height", type=int, default=None, help="default: 200 per row plus the legends"
+    )
+    ap.add_argument(
+        "--out",
+        default="paper/images/learning_by_dim.pdf",
+        help=".pdf/.png/.svg (an .html is written next to it) or .html",
+    )
     args = ap.parse_args()
 
     csvs = args.csv or sorted(glob.glob("results/post_training/csv/*.csv"))

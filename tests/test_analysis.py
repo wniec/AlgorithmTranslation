@@ -17,7 +17,7 @@ from algorithm_translation.analysis.data import (
     split_records,
 )
 from algorithm_translation.cli import analyze
-from algorithm_translation.tracking import WandbLogger
+from algorithm_translation.tracking import MetricsLogger
 
 
 def _train_rec(u, ret):
@@ -36,8 +36,7 @@ def _eval_rec(u, rel, split="eval"):
 
 def test_logger_writes_jsonl_without_wandb(tmp_path):
     path = tmp_path / "run.metrics.jsonl"
-    log = WandbLogger(enabled=False, config={"lr": 1e-4}, x_axis="update",
-                      metrics_path=str(path))
+    log = MetricsLogger(str(path), config={"lr": 1e-4}, x_axis="update")
     log.log({"mean_return": np.float32(0.5), "approx_kl": float("nan")}, step=0)
     log.finish()
     lines = [json.loads(x) for x in path.read_text().splitlines()]
@@ -102,6 +101,27 @@ def test_episode_summary_counts_ties_half_and_clusters_by_problem(tmp_path):
     assert row["ci95"] == pytest.approx(1.96 * per_problem.std(ddof=1) / np.sqrt(2))
 
 
+def test_bbob_and_mixtures_are_never_pooled(tmp_path):
+    path = tmp_path / "e.csv"
+    _episodes(path, {"bbob_f02_1": [0.1], "bbob_f03_1": [0.3]})
+    df = pd.read_csv(path)
+    mix = df.assign(function="mix", problem_id=["mix_1", "mix_2"], aocc_translated=0.4)
+    pd.concat([df, mix]).to_csv(path, index=False)
+    s = episode_summary(load_episodes([str(path)]))
+    assert list(s["function"]) == ["f02", "f03", "all", "all"]
+    overall = s[s["function"] == "all"].set_index("set")["reward_relative"]
+    assert overall["BBOB"] == pytest.approx(0.2) and overall["MA-BBOB"] == pytest.approx(-0.1)
+
+
+def test_older_files_use_the_current_hand_off_name(tmp_path):
+    """``population`` used to be called ``lossy``."""
+    path = tmp_path / "e.csv"
+    _episodes(path, {"bbob_f02_1": [0.1]})
+    old = pd.read_csv(path).rename(columns=lambda c: c.replace("population", "lossy"))
+    old.to_csv(path, index=False)
+    assert {"aocc_population", "best_population"} <= set(load_episodes([str(path)]))
+
+
 def _ert_rows(function, dim, translated, prior):
     """One row per run, with a single target; budget 100 FEs/dim, switch at 10."""
     return [
@@ -110,22 +130,6 @@ def _ert_rows(function, dim, translated, prior):
          "fe_prior_1e-03": p * dim}
         for t, p in zip(translated, prior, strict=True)
     ]
-
-
-def test_older_files_use_the_current_hand_off_name(tmp_path):
-    """``population`` used to be called ``lossy``."""
-    path = tmp_path / "e.csv"
-    _episodes(path, {"bbob_f02_1": [0.1]})
-    pd.read_csv(path).rename(columns=lambda c: c.replace("population", "lossy")).to_csv(
-        path, index=False
-    )
-    df = load_episodes([str(path)])
-    assert {"aocc_population", "best_population"} <= set(df)
-
-    rec = {"update": 1, "eval/A_to_B/win_rate/translated_vs_lossy": 0.5}
-    (tmp_path / "m.metrics.jsonl").write_text(json.dumps(rec))
-    metrics = set(load_run(str(tmp_path / "m.pt")).evals["metric"])
-    assert metrics == {"win_rate/translated_vs_population"}
 
 
 def test_ert_charges_failed_runs_and_averages_speedup_over_cells():
@@ -213,27 +217,20 @@ def test_warp_values_keeps_unevaluated_points_and_order():
 def test_behaviour_episode_matches_the_evaluation():
     """The behaviour analysis re-runs the evaluation's episodes: every score must be
     the same, also when the source hands over fewer points than the target takes."""
-    import pytest
     import torch
 
-    pytest.importorskip("plotly")
     from algorithm_translation.analysis.episode import run_episode
     from algorithm_translation.evaluation.heldout import play_episode
     from algorithm_translation.models import Translator
     from algorithm_translation.suite import IOHSuite
 
     torch.manual_seed(0)
-    translator = Translator("PSO", "CMAES").eval()
-    options = {
-        "fe_multiplier": 200,
-        "n_source": 6,
-        "n_target": 12,
-        "seed": 0,
-        "problem_idx": 0,
-        "source_only": True,
-    }
-    problem = "bbob_f010_i01_d03", IOHSuite()
+    translator = Translator("SPSO", "CMAES").eval()
+    from algorithm_translation.rl.episode import EpisodeConfig
+
+    options = {"seed": 0, "problem_idx": 0, "source_only": True}
+    problem = "bbob_f010_i01_d03", IOHSuite(), EpisodeConfig(200, 6, 12)
     expected = play_episode(translator, *problem, **options).row
-    row, traj = run_episode(translator, *problem, **options)
-    assert {k: row[k] for k in expected} == expected
+    row, _, traj = run_episode(translator, *problem, **options)
+    assert row == expected
     assert set(traj["curves"]) >= {"translated", "source_only", "target_only"}

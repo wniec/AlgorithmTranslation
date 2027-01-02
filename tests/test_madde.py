@@ -132,7 +132,7 @@ def _rand_state(algo, B=2, N=10, D=4):
     g = torch.Generator().manual_seed(abs(hash(algo)) % 2**31)
     pos, vals = torch.randn(B, N, D, generator=g), torch.randn(B, N, generator=g)
     bx, by = torch.randn(B, D, generator=g), torch.randn(B, generator=g)
-    if algo == "PSO":
+    if algo == "SPSO":
         spec = {
             "velocity": torch.randn(B, N, D, generator=g),
             "pbest_x": torch.randn(B, N, D, generator=g),
@@ -155,7 +155,7 @@ def _rand_state(algo, B=2, N=10, D=4):
 def test_translate_to_madde_produces_archive():
     pair = Translator("CMAES", "MADDE").eval()
     s = _rand_state("CMAES", N=10, D=4)
-    ctx = NormContext.from_shared(s.positions, s.values)
+    ctx = NormContext.from_state(s)
     with torch.no_grad():
         out = pair.translate(s, ctx)
     assert list(out.specific) == ["archive"]
@@ -164,9 +164,9 @@ def test_translate_to_madde_produces_archive():
 
 
 def test_madde_action_moves_and_stretches_the_archive():
-    s = _rand_state("PSO", N=8, D=3)
-    ctx = NormContext.from_shared(s.positions, s.values)
-    dec = Translator("PSO", "MADDE").decoder
+    s = _rand_state("SPSO", N=8, D=3)
+    ctx = NormContext.from_state(s)
+    dec = Translator("SPSO", "MADDE").decoder
     assert dec.action_dim(3, 8) == dec.action_dim(3, 50) == 2 * 3  # any population size
     prior = dec.build_state(torch.zeros(2, 6), ctx, s)["archive"]
     slots = torch.arange(round(ARATE * 8)) % 8
@@ -185,9 +185,9 @@ def test_madde_action_moves_and_stretches_the_archive():
 
 def test_madde_archive_decode_is_deterministic():
     """Same state -> same archive (deterministic seeding)."""
-    pair = Translator("PSO", "MADDE").eval()
-    s = _rand_state("PSO", N=8, D=3)
-    ctx = NormContext.from_shared(s.positions, s.values)
+    pair = Translator("SPSO", "MADDE").eval()
+    s = _rand_state("SPSO", N=8, D=3)
+    ctx = NormContext.from_state(s)
     with torch.no_grad():
         a = pair.translate(s, ctx).specific["archive"]
         b = pair.translate(s, ctx).specific["archive"]
@@ -195,10 +195,10 @@ def test_madde_archive_decode_is_deterministic():
 
 
 def test_madde_as_source_and_target():
-    for a, b in (("PSO", "MADDE"), ("MADDE", "CMAES")):
+    for a, b in (("SPSO", "MADDE"), ("MADDE", "CMAES")):
         pair = Translator(a, b).eval()
         s = _rand_state(a)
-        ctx = NormContext.from_shared(s.positions, s.values)
+        ctx = NormContext.from_state(s)
         with torch.no_grad():
             out = pair.translate(s, ctx)
         assert out.algo == b
@@ -230,17 +230,18 @@ def test_madde_has_a_state_before_its_first_generation():
     b = collate([s])
     pair = Translator("MADDE", "CMAES").eval()
     with torch.no_grad():
-        out = pair.translate(b, NormContext.from_shared(b.positions, b.values))
+        out = pair.translate(b, NormContext.from_state(b))
     assert all(torch.isfinite(v).all() for v in out.specific.values())
 
 
 def test_evaluate_scores_early_madde_switches():
     from algorithm_translation.evaluation.heldout import play_episode
+    from algorithm_translation.rl.episode import EpisodeConfig
 
     translator = Translator("MADDE", "CMAES").eval()
     for i in range(3):  # first generation: 400 FEs
-        options = {"n_source": None, "n_target": None, "switch_cdb": 14, "fe_multiplier": 100}
+        config = EpisodeConfig(switch_cdb=14, fe_multiplier=100)
         episode = play_episode(
-            translator, "bbob_f001_i01_d10", IOHSuite(), seed=0, problem_idx=i, **options
+            translator, "bbob_f001_i01_d10", IOHSuite(), config, seed=0, problem_idx=i
         )
         assert episode is not None

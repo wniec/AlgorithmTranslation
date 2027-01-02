@@ -1,28 +1,43 @@
 """CMAES: Covariance Matrix Adaptation Evolution Strategy.
 
-Vendored from DynamicAlgorithmSelection2 (das/optimizers/ES/cmaes.py).
+Vendored from DynamicAlgorithmSelection2 (das/optimizers/ES/cmaes.py). Follows
+Hansen, "The CMA Evolution Strategy: A Tutorial" (2016): default population
+``4 + floor(3 ln n)``, ``mu = lambda // 2`` log-weights, cumulative step-size
+adaptation and the rank-one + rank-mu covariance update.
 """
 
 import numpy as np
 
-from .base import ES
+from algorithm_translation.optimizers.base import SubOptimizer
 
 
-class CMAES(ES):
-    """CMA-ES with full covariance matrix adaptation (Hansen, 2001).
+def eigen_basis(cm: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``(B, D)`` with ``C = B diag(D)^2 B^T``: the eigenvectors and the square
+    roots of the eigenvalues, the basis CMA-ES samples in."""
+    eigvals, eigvecs = np.linalg.eigh(0.5 * (cm + cm.T))
+    return eigvecs, np.sqrt(np.maximum(eigvals, 1e-20))
+
+
+class CMAES(SubOptimizer):
+    """CMA-ES with full covariance matrix adaptation.
 
     Warm-start state keys
     ---------------------
-    mean, x, p_c, p_s, cm, e_ve, e_va, d, y
+    mean, x, y, p_c, p_s, cm, sigma
 
-    The step-size ``sigma`` is carried as an attribute (not in the warm-start
-    dict); ``cm`` is the covariance matrix, ``p_c`` / ``p_s`` the evolution
-    paths.
+    ``cm`` is the covariance matrix ``C`` and ``sigma`` the step size (the search
+    distribution is ``N(mean, sigma^2 C)``); ``p_c`` / ``p_s`` are the evolution
+    paths. The sampling basis is recomputed from ``cm``, so it cannot disagree with it.
     """
 
     def __init__(self, problem: dict, options: dict):
-        super().__init__(problem, options | {"sigma": options.get("sigma", 1.5)})
-        n, mu = self.ndim_problem, self.n_parents
+        super().__init__(problem, options)
+        self.sigma: float = options.get("sigma", 1.5)
+        n = self.ndim_problem
+        if self.n_individuals is None:
+            self.n_individuals = 4 + int(3 * np.log(n))
+        self.n_parents: int = options.get("n_parents", self.n_individuals // 2)
+        mu = self.n_parents
 
         raw_w = np.log(mu + 0.5) - np.log(np.arange(1, mu + 1))
         self._w = raw_w / raw_w.sum()
@@ -43,54 +58,34 @@ class CMAES(ES):
         # True when set_data supplied an evolution path p_s (see iterate's h_s).
         self._p_s_warm = False
 
-    def initialize(
-        self,
-        mean=None,
-        x=None,
-        p_c=None,
-        p_s=None,
-        cm=None,
-        e_ve=None,
-        e_va=None,
-        d=None,
-        y=None,
-    ):
+    def initialize(self, mean=None, x=None, y=None, p_c=None, p_s=None, cm=None):
         n, lam = self.ndim_problem, self.n_individuals
         if mean is None:
             mean = self.rng_initialization.uniform(
                 self.initial_lower_boundary, self.initial_upper_boundary
             )
-        if x is None:
-            x = np.empty((lam, n))
-        if p_c is None:
-            p_c = np.zeros(n)
-        if p_s is None:
-            p_s = np.zeros(n)
-        if cm is None:
-            cm = np.eye(n)
-        if e_ve is None:
-            e_ve = np.eye(n)
-        if e_va is None:
-            e_va = np.ones(n)
-        if d is None:
-            d = np.ones(n)
+        p_c = np.zeros(n) if p_c is None else p_c
+        p_s = np.zeros(n) if p_s is None else p_s
+        cm = np.eye(n) if cm is None else cm
         if y is None:
-            y = np.empty(lam)
+            e_ve, d = eigen_basis(cm)
+            x, y = np.empty((lam, n)), np.empty(lam)
             for i in range(lam):
                 if self._check_terminations():
-                    return mean, x, p_c, p_s, cm, e_ve, e_va, d, y
+                    break
                 x[i] = mean + self.sigma * e_ve @ (d * self.rng_optimization.standard_normal(n))
                 x[i] = np.clip(x[i], self.lower_boundary, self.upper_boundary)
                 y[i] = self._evaluate_fitness(x[i])
-        return mean, x, p_c, p_s, cm, e_ve, e_va, d, y
+        return mean, x, y, p_c, p_s, cm
 
-    def iterate(self, mean, x, p_c, p_s, cm, e_ve, e_va, d, y):
+    def iterate(self, mean, x, y, p_c, p_s, cm):
         n, lam, mu = self.ndim_problem, self.n_individuals, self.n_parents
+        e_ve, d = eigen_basis(cm)
 
         z = self.rng_optimization.standard_normal((lam, n))
         for i in range(lam):
             if self._check_terminations():
-                return mean, x, p_c, p_s, cm, e_ve, e_va, d, y
+                return mean, x, y, p_c, p_s, cm
             x[i] = mean + self.sigma * e_ve @ (d * z[i])
             x[i] = np.clip(x[i], self.lower_boundary, self.upper_boundary)
             y[i] = self._evaluate_fitness(x[i])
@@ -122,87 +117,55 @@ class CMAES(ES):
         ) / self.sigma
 
         delta_h = (1.0 - h_s) * self.c_c * (2.0 - self.c_c)
+        steps = (x_best - old_mean) / self.sigma
         cm = (
             (1.0 - self.c_1 - self.c_w) * cm
             + self.c_1 * (np.outer(p_c, p_c) + delta_h * cm)
-            + self.c_w
-            * sum(
-                self._w[i] * np.outer(x_best[i] - old_mean, x_best[i] - old_mean) for i in range(mu)
-            )
-            / self.sigma**2
+            + self.c_w * (steps.T * self._w) @ steps
         )
+        cm = (cm + cm.T) / 2.0
 
         self.sigma *= np.exp(self.c_s / self.d_sigma * (np.linalg.norm(p_s) / self._chi_n - 1.0))
-        self.sigma = np.clip(self.sigma, 1e-10, 1e10)
-
-        cm = (cm + cm.T) / 2.0
-        e_va2, e_ve = np.linalg.eigh(cm)
-        e_va = np.sqrt(np.maximum(e_va2, 1e-20))
+        self.sigma = float(np.clip(self.sigma, 1e-10, 1e10))
 
         self._n_generations += 1
         self._warm_start = {
             "mean": mean,
             "x": x,
+            "y": y,
             "p_c": p_c,
             "p_s": p_s,
             "cm": cm,
-            "e_ve": e_ve,
-            "e_va": e_va,
-            "d": e_va,
-            "y": y,
+            "sigma": self.sigma,
         }
-        return mean, x, p_c, p_s, cm, e_ve, e_va, e_va, y  # d = e_va
+        return mean, x, y, p_c, p_s, cm
 
     def optimize(self, fitness_function=None, args=None):
-        fitness = super(ES, self).optimize(fitness_function)
+        fitness = super().optimize(fitness_function)
         ws = self._warm_start
-        mean, x, p_c, p_s, cm, e_ve, e_va, d, y = self.initialize(
-            ws.get("mean"),
-            ws.get("x"),
-            ws.get("p_c"),
-            ws.get("p_s"),
-            ws.get("cm"),
-            ws.get("e_ve"),
-            ws.get("e_va"),
-            ws.get("d"),
-            ws.get("y"),
+        state = self.initialize(
+            ws.get("mean"), ws.get("x"), ws.get("y"), ws.get("p_c"), ws.get("p_s"), ws.get("cm")
         )
         while not self.termination_signal:
-            mean, x, p_c, p_s, cm, e_ve, e_va, d, y = self.iterate(
-                mean, x, p_c, p_s, cm, e_ve, e_va, d, y
-            )
+            state = self.iterate(*state)
         return self._collect(fitness)
 
-    def set_data(self, x=None, y=None, best_x=None, best_y=None, **kwargs):
+    def _load_warm_start(self, x, y, *, sigma=None, **fields) -> dict:
         n = self.ndim_problem
-        _shapes = {
-            "mean": (n,),
-            "p_c": (n,),
-            "p_s": (n,),
-            "cm": (n, n),
-            "e_ve": (n, n),
-            "e_va": (n,),
-            "d": (n,),
+        ws = {
+            "mean": self._valid(fields.get("mean"), n),
+            "p_c": self._valid(fields.get("p_c"), n),
+            "p_s": self._valid(fields.get("p_s"), n),
+            "cm": self._valid(fields.get("cm"), n, n),
+            "x": None,
+            "y": None,
         }
-
-        def _valid(key, val):
-            return val is not None and np.asarray(val).shape == _shapes[key]
-
-        self._warm_start = {k: kwargs.get(k) if _valid(k, kwargs.get(k)) else None for k in _shapes}
-        self._p_s_warm = self._warm_start["p_s"] is not None
+        self._p_s_warm = ws["p_s"] is not None
+        if sigma is not None and np.isfinite(sigma) and float(sigma) > 0.0:
+            self.sigma = float(sigma)
         # Normalise x/y to exactly n_individuals rows so iterate() z-indexing is safe.
-        # Too few points -> start fresh; too many -> keep best n_individuals.
+        # Too few points -> sample a fresh generation; too many -> keep the best.
         if x is not None and y is not None and len(x) >= self.n_individuals:
             idx = np.argsort(y)[: self.n_individuals]
-            self._warm_start["x"] = x[idx]
-            self._warm_start["y"] = y[idx]
-        else:
-            self._warm_start["x"] = None
-            self._warm_start["y"] = None
-        if best_x is not None:
-            self.best_so_far_x = np.copy(best_x)
-        if best_y is not None:
-            self.best_so_far_y = float(best_y)
-
-    def get_data(self) -> dict:
-        return dict(self._warm_start)
+            ws["x"], ws["y"] = np.array(x[idx], dtype=float), np.array(y[idx], dtype=float)
+        return ws

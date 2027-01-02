@@ -16,11 +16,18 @@ from __future__ import annotations
 import torch
 from torch import Tensor
 
-from algorithm_translation.models.prior.bobyqa import curvature_signs
-
 COV_RESIDUALS = ("widen", "reshape")
 # Bound on each eigenvalue of S: a variance changes at most by e^(+-6) per axis.
 _MAX_LOG_VAR = 6.0
+
+
+def curvature_signs(rank: int, dtype=None, device=None) -> Tensor:
+    """Fixed signs of the factor columns, alternating ``+1, -1, +1, ...``: ``F diag(s) F^T``
+    stretches along the even columns and narrows along the odd ones, at no extra action
+    coordinates. Rank 1 can only stretch."""
+    s = torch.ones(rank, dtype=dtype, device=device)
+    s[1::2] = -1.0
+    return s
 
 
 def apply_factor(cov: Tensor, factor: Tensor, scale2: Tensor, kind: str = "widen") -> Tensor:

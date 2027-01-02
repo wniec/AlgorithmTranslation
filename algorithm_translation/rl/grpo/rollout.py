@@ -35,6 +35,7 @@ def collect_group(
     candidates = policy.act_group(obs, cfg.group_size, seed)
     scored = [env.evaluate_action(native) for native in candidates.natives]
     parts: dict[str, list[float]] = defaultdict(list)
+    # Logged apart only when there are several: one mode is the reward itself.
     if len(env.reward_modes) > 1:
         for s in scored:
             for mode, value in s.components.items():
@@ -52,11 +53,11 @@ def collect_group(
 _WORKER: dict = {}
 
 
-def _init_worker(policy: bytes, env_specs: list[dict], cfg: GRPOConfig) -> None:
+def _init_worker(policy: bytes, envs: bytes, cfg: GRPOConfig) -> None:
     torch.set_num_threads(1)  # one process per core already
     _WORKER.update(
         policy=pickle.loads(policy),
-        envs=[TranslationEnv(**spec) for spec in env_specs],
+        envs=pickle.loads(envs),
         cfg=cfg,
         version=None,
     )
@@ -96,7 +97,7 @@ class GroupCollector:
                 max_workers=cfg.n_workers,
                 mp_context=mp.get_context("spawn"),  # live ioh problems are not fork-safe
                 initializer=_init_worker,
-                initargs=(_pickle(self._cpu_policy), [e.spec() for e in envs], cfg),
+                initargs=(_pickle(self._cpu_policy), _pickle(envs), cfg),
             )
 
     def __enter__(self) -> GroupCollector:
